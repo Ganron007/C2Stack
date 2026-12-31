@@ -61,6 +61,42 @@ MAX_DNS_RESP_BYTES = 4096
 MAX_DNS_INFLIGHT = 64
 
 
+def _frame_peer(handler) -> str | None:
+    try:
+        return f"{handler.client_address[0]}:{handler.client_address[1]}"
+    except Exception:
+        return None
+
+
+def _log_frame(marker: str, status: str, *, msgid: str | None = None,
+               seq: int | None = None, chunk_len: int | None = None,
+               chunks: int | None = None, handler=None) -> None:
+    """Emit one bounded, structured DNS frame event.
+
+    Never include the encoded chunk payload: only framing metadata and the
+    outcome are useful for the live viewer/DFIR and safe to retain.
+    """
+    extra: dict = {
+        "event": "dns_frame",
+        "marker": marker,
+        "status": status,
+        "listener": "dns",
+        "transport": "dns",
+    }
+    if msgid is not None:
+        extra["msgid"] = str(msgid)[:MSGID_LEN]
+    if seq is not None:
+        extra["seq"] = int(seq)
+    if chunk_len is not None:
+        extra["chunk_len"] = int(chunk_len)
+    if chunks is not None:
+        extra["chunks"] = int(chunks)
+    peer = _frame_peer(handler)
+    if peer:
+        extra["ip"] = peer
+    log.info("dns frame %s %s", marker, status, extra=extra)
+
+
 def _b32e(payload: bytes) -> str:
     return base64.b32encode(payload).decode().rstrip("=")
 
@@ -126,13 +162,13 @@ class MeridianResolver:
             if marker == "ping":
                 return self._reply_txt(request, ["pong"])
             if marker in ("uk", "uc"):
-                return self._on_upload(marker, sub[1:], request)
+                return self._on_upload(marker, sub[1:], request, handler)
             if marker == "ue":
-                return self._on_upload_end(sub[1:], request)
+                return self._on_upload_end(sub[1:], request, handler)
             if marker == "g":
                 if len(sub) < 2:
                     return self._reply_txt(request, ["err"])
-                return self._on_poll(sub[1], request)
+                return self._on_poll(sub[1], request, handler)
             return self._reply_txt(request, ["err"])
         except CryptoError as exc:
             # Finding #18 (DNS half): a well-formed Meridian query that fails
@@ -153,7 +189,8 @@ class MeridianResolver:
             return self._reply_txt(request, ["err"])
 
     # ------------------------------------------------------------- upload
-    def _on_upload(self, marker: str, parts: list[str], request: DNSRecord) -> DNSRecord:
+    def _on_upload(self, marker: str, parts: list[str], request: DNSRecord,
+                   handler=None) -> DNSRecord:
         if len(parts) < 3:
             return self._reply_txt(request, ["err"])
         msgid = parts[0]
@@ -174,36 +211,43 @@ class MeridianResolver:
             chunk = _b32d("".join(parts[2:]))
         except (ValueError, TypeError):
             return self._reply_txt(request, ["err"])
+        rejected = False
+        dispatch = None
         with self._lock:
             self._purge_locked()
             if msgid not in self._msgs and len(self._msgs) >= MAX_BUFFERS:
-                return self._reply_txt(request, ["err"])
-            state = self._msgs.get(msgid)
-            if state is None:
-                state = {"chunks": {}, "resp": None, "t": time.time(),
-                         "marker": marker}
-                self._msgs[msgid] = state
-            state["t"] = time.time()
-            if seq not in state["chunks"] and len(state["chunks"]) >= MAX_CHUNKS_PER_MSG:
-                # unbounded per-message growth: drop it rather than buffer more
-                del self._msgs[msgid]
-                return self._reply_txt(request, ["err"])
-            state["chunks"][seq] = chunk
-            # A short chunk marks the last one. Messages whose length is an
-            # exact multiple of CHUNK_SIZE have no short chunk; the implant
-            # closes those with an explicit `ue` terminator (see
-            # _on_upload_end). (The old `seq == 999` magic is gone: it marked
-            # any message done on a magic index with no length check.)
-            if len(chunk) < CHUNK_SIZE:
-                state["done"] = True
-            dispatch = None
-            # The dispatching flag is load-bearing: without checking it, two
-            # racing uploads of the same message both dispatch, executing the
-            # tasks twice and duplicating results. (It was set but never read.)
-            if (state.get("resp") is None and not state.get("dispatching")
-                    and state.get("done") and self._complete(state)):
-                dispatch = self._assemble(state)
-                state["dispatching"] = True
+                rejected = True
+            else:
+                state = self._msgs.get(msgid)
+                if state is None:
+                    state = {"chunks": {}, "resp": None, "t": time.time(),
+                             "marker": marker}
+                    self._msgs[msgid] = state
+                state["t"] = time.time()
+                if seq not in state["chunks"] and len(state["chunks"]) >= MAX_CHUNKS_PER_MSG:
+                    # unbounded per-message growth: drop it rather than buffer more
+                    del self._msgs[msgid]
+                    rejected = True
+                else:
+                    state["chunks"][seq] = chunk
+                    # A short chunk marks the last one. Messages whose length is an
+                    # exact multiple of CHUNK_SIZE have no short chunk; the implant
+                    # closes those with an explicit `ue` terminator (see
+                    # _on_upload_end). (The old `seq == 999` magic is gone: it marked
+                    # any message done on a magic index with no length check.)
+                    if len(chunk) < CHUNK_SIZE:
+                        state["done"] = True
+                    # The dispatching flag is load-bearing: without checking it, two
+                    # racing uploads of the same message both dispatch, executing the
+                    # tasks twice and duplicating results. (It was set but never read.)
+                    if (state.get("resp") is None and not state.get("dispatching")
+                            and state.get("done") and self._complete(state)):
+                        dispatch = self._assemble(state)
+                        state["dispatching"] = True
+        if rejected:
+            _log_frame(marker, "rejected", msgid=msgid, seq=seq,
+                       chunk_len=len(chunk), handler=handler)
+            return self._reply_txt(request, ["err"])
         if dispatch is not None:
             # AES + SQLite work happens OUTSIDE the resolver lock, otherwise one
             # slow dispatch stalls every other DNS query in the process.
@@ -213,21 +257,32 @@ class MeridianResolver:
                 # Same bytes re-uploaded while the first dispatch is still in
                 # flight. The first delivery is running; answer idempotently
                 # instead of destroying its state slot.
+                _log_frame(marker, "replay", msgid=msgid, seq=seq,
+                           chunk_len=len(chunk), handler=handler)
                 return self._reply_txt(request, ["ok"])
             except CryptoError:
                 with self._lock:
                     self._msgs.pop(msgid, None)
+                _log_frame(marker, "crypto_reject", msgid=msgid, seq=seq,
+                           chunk_len=len(chunk), handler=handler)
                 return self._reply_txt(request, ["err"])
             except Exception as exc:
                 log.warning("dns dispatch failed: %s", exc)
                 with self._lock:
                     self._msgs.pop(msgid, None)
+                _log_frame(marker, "dispatch_error", msgid=msgid, seq=seq,
+                           chunk_len=len(chunk), handler=handler)
                 return self._reply_txt(request, ["err"])
             with self._lock:
                 state = self._msgs.get(msgid)
                 if state is not None:
                     state["resp"] = resp
                     state.pop("dispatching", None)
+            _log_frame(marker, "dispatched", msgid=msgid, seq=seq,
+                       chunk_len=len(chunk), handler=handler)
+            return self._reply_txt(request, ["ok"])
+        _log_frame(marker, "buffered", msgid=msgid, seq=seq,
+                   chunk_len=len(chunk), handler=handler)
         return self._reply_txt(request, ["ok"])
 
     def _complete(self, state: dict) -> bool:
@@ -243,7 +298,8 @@ class MeridianResolver:
         seqs = state["chunks"]
         return b"".join(seqs[i] for i in range(max(seqs) + 1))
 
-    def _on_upload_end(self, parts: list[str], request: DNSRecord) -> DNSRecord:
+    def _on_upload_end(self, parts: list[str], request: DNSRecord,
+                       handler=None) -> DNSRecord:
         """Terminator for messages whose length is an exact multiple of
         CHUNK_SIZE (finding #8).
 
@@ -263,47 +319,75 @@ class MeridianResolver:
         expect = int(parts[1])
         if expect > MAX_CHUNKS_PER_MSG:
             return self._reply_txt(request, ["err"])
+        missing = False
+        incomplete = False
+        dispatch = None
         with self._lock:
             self._purge_locked()
             state = self._msgs.get(msgid)
             if state is None:
-                return self._reply_txt(request, ["err"])
-            state["t"] = time.time()
-            if len(state["chunks"]) != expect:
-                # Chunks still in flight (or a forged terminator): the pending
-                # uploads will complete it via the short-chunk rule, or TTL
-                # will reap it. Either way do not dispatch a partial message.
-                return self._reply_txt(request, ["ok"])
-            state["done"] = True
-            dispatch = None
-            if (state.get("resp") is None and not state.get("dispatching")
-                    and self._complete(state)):
-                dispatch = self._assemble(state)
-                state["dispatching"] = True
+                missing = True
+            else:
+                state["t"] = time.time()
+                if len(state["chunks"]) != expect:
+                    # Chunks still in flight (or a forged terminator): the pending
+                    # uploads will complete it via the short-chunk rule, or TTL
+                    # will reap it. Either way do not dispatch a partial message.
+                    incomplete = True
+                else:
+                    state["done"] = True
+                    if (state.get("resp") is None and not state.get("dispatching")
+                            and self._complete(state)):
+                        dispatch = self._assemble(state)
+                        state["dispatching"] = True
+        if missing:
+            _log_frame("ue", "err", msgid=msgid, chunks=expect, handler=handler)
+            return self._reply_txt(request, ["err"])
+        if incomplete:
+            _log_frame("ue", "incomplete", msgid=msgid, chunks=expect,
+                       handler=handler)
+            return self._reply_txt(request, ["ok"])
         if dispatch is not None:
             try:
                 resp = self.l.dispatch(state.get("marker", "uc"), msgid, dispatch)
             except ReplayError:
+                _log_frame("ue", "replay", msgid=msgid, chunks=expect,
+                           handler=handler)
                 return self._reply_txt(request, ["ok"])
+            except CryptoError:
+                with self._lock:
+                    self._msgs.pop(msgid, None)
+                _log_frame("ue", "crypto_reject", msgid=msgid, chunks=expect,
+                           handler=handler)
+                return self._reply_txt(request, ["err"])
             except Exception as exc:
                 log.warning("dns dispatch failed: %s", exc)
                 with self._lock:
                     self._msgs.pop(msgid, None)
+                _log_frame("ue", "dispatch_error", msgid=msgid, chunks=expect,
+                           handler=handler)
                 return self._reply_txt(request, ["err"])
             with self._lock:
                 state = self._msgs.get(msgid)
                 if state is not None:
                     state["resp"] = resp
                     state.pop("dispatching", None)
+            _log_frame("ue", "dispatched", msgid=msgid, chunks=expect,
+                       handler=handler)
+            return self._reply_txt(request, ["ok"])
+        _log_frame("ue", "buffered", msgid=msgid, chunks=expect, handler=handler)
         return self._reply_txt(request, ["ok"])
 
     # -------------------------------------------------------------- poll
-    def _on_poll(self, msgid: str, request: DNSRecord) -> DNSRecord:
+    def _on_poll(self, msgid: str, request: DNSRecord, handler=None) -> DNSRecord:
+        pending = False
+        too_large = False
+        records: list[str] = []
         with self._lock:
             state = self._msgs.get(msgid)
             if state is None or state["resp"] is None:
-                return self._reply_txt(request, ["P"])
-            if len(state["resp"]) > MAX_DNS_RESP_BYTES:
+                pending = True
+            elif len(state["resp"]) > MAX_DNS_RESP_BYTES:
                 # Finding #10: a multi-KB sealed reply cannot survive UDP, and
                 # emitting it truncated would fail reassembly on the implant
                 # with no diagnostic. Fail fast; large payloads go over HTTP.
@@ -313,17 +397,25 @@ class MeridianResolver:
                     extra={"event": "dns_resp_too_large", "bytes": len(state["resp"])},
                 )
                 del self._msgs[msgid]
-                return self._reply_txt(request, ["err"])
-            records = _reply_records(state["resp"])
-            # Finding #9: the response used to be deleted on first poll, so a
-            # single lost UDP reply wedged the implant on "P" until its own
-            # timeout even though the answer was ready. Retain it for a few
-            # deliveries; TTL expiry still bounds retention.
-            polls = state.get("polls", 0) + 1
-            state["polls"] = polls
-            if polls >= POLL_DELIVERIES:
-                del self._msgs[msgid]
-            return self._reply_txt(request, records)
+                too_large = True
+            else:
+                records = _reply_records(state["resp"])
+                # Finding #9: the response used to be deleted on first poll, so a
+                # single lost UDP reply wedged the implant on "P" until its own
+                # timeout even though the answer was ready. Retain it for a few
+                # deliveries; TTL expiry still bounds retention.
+                polls = state.get("polls", 0) + 1
+                state["polls"] = polls
+                if polls >= POLL_DELIVERIES:
+                    del self._msgs[msgid]
+        if pending:
+            _log_frame("g", "pending", msgid=msgid, handler=handler)
+            return self._reply_txt(request, ["P"])
+        if too_large:
+            _log_frame("g", "too_large", msgid=msgid, handler=handler)
+            return self._reply_txt(request, ["err"])
+        _log_frame("g", "response", msgid=msgid, chunks=len(records), handler=handler)
+        return self._reply_txt(request, records)
 
     def _purge_locked(self) -> None:
         now = time.time()

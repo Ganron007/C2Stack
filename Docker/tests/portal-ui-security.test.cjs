@@ -376,6 +376,91 @@ context.fetch = window.fetch;
   await context.cfgLoadDrift();
   assert.equal(elements.get('config-restart').disabled, true);
 
+  // FEAT-01: live Meridian DNS frames are escaped, use the since cursor, and
+  // surface backend errors honestly.
+  const dnsHostile = '<img src=x onerror=alert(1)>"';
+  const dnsRequests = [];
+  let dnsMode = 'first';
+  fetchHandler = async (input) => {
+    const url = String(input);
+    dnsRequests.push(url);
+    if (url.includes('/api/ops/meridian/events')) {
+      if (dnsMode === 'error') {
+        return { ok: false, status: 502, json: async () => ({ detail: dnsHostile }) };
+      }
+      if (dnsMode === 'second') {
+        return { ok: true, status: 200, json: async () => ({
+          ok: true,
+          events: [{ ts: '2027-01-01T00:00:02+00:00', marker: 'g',
+                     msgid: 'bbb22222', status: 'pending' }],
+          cursor: '2027-01-01T00:00:02+00:00',
+        }) };
+      }
+      return { ok: true, status: 200, json: async () => ({
+        ok: true,
+        events: [{ ts: '2027-01-01T00:00:01+00:00', marker: 'uk',
+                   msgid: dnsHostile, seq: 0, chunk_len: 36,
+                   status: 'dispatched', ip: dnsHostile }],
+        cursor: '2027-01-01T00:00:01+00:00',
+      }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  await context.dnsLiveRefresh();
+  const liveHtml = elements.get('dns-live-tbody').innerHTML;
+  assert.ok(liveHtml.includes('&lt;img src=x onerror=alert(1)&gt;'));
+  assert.ok(!/<img\b/i.test(liveHtml));
+  assert.ok(liveHtml.includes('KEX upload'));
+  assert.ok(elements.get('dns-live-status').textContent
+    .includes('cursor 2027-01-01T00:00:01+00:00'));
+  dnsMode = 'second';
+  await context.dnsLiveRefresh();
+  assert.ok(dnsRequests[1].includes('since=2027-01-01T00%3A00%3A01%2B00%3A00'));
+  assert.ok(elements.get('dns-live-tbody').innerHTML.includes('bbb22222'));
+  dnsMode = 'error';
+  await context.dnsLiveRefresh();
+  assert.ok(elements.get('dns-live-status').textContent
+    .includes('Live DNS frames unavailable'));
+  assert.ok(elements.get('dns-live-status').className.includes('err'));
+  assert.equal(elements.get('dns-live-tbody').innerHTML.includes('<img'), false);
+
+  // FEAT-02: artifact/loot browser escapes names/errors and only offers
+  // downloads for artifacts whose bytes are actually available.
+  const artifactHostile = '<img src=x onerror=alert(1)>"';
+  fetchHandler = async (input) => {
+    if (String(input).endsWith('/api/ops/artifacts')) {
+      return { ok: true, status: 200, json: async () => ({
+        ok: true,
+        count: 2,
+        artifacts: [
+          { id: 'm1', backend: 'meridian', name: artifactHostile,
+            path: artifactHostile, size: 824, modified: '2027-01-01T00:00:00+00:00',
+            bytes_available: true, download_url: '/api/ops/artifacts/meridian/m1' },
+          { id: 'y1', backend: 'mythic', name: 'metadata.txt', path: 'WS01',
+            size: 13, modified: '2026-10-03T20:49:41Z',
+            bytes_available: false, download_url: null },
+        ],
+        backends: {
+          meridian: { ok: true, count: 1 },
+          havoc: { ok: false, error: artifactHostile },
+          mythic: { ok: true, count: 1 },
+        },
+      }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  await context.artifactRefresh();
+  const artifactHtml = elements.get('artifact-tbody').innerHTML;
+  assert.ok(artifactHtml.includes('&lt;img src=x onerror=alert(1)&gt;'));
+  assert.ok(!/<img\b/i.test(artifactHtml));
+  assert.ok(artifactHtml.includes('data-artifact-url="/api/ops/artifacts/meridian/m1"'));
+  assert.ok(artifactHtml.includes('BYTES UNAVAILABLE'));
+  assert.ok(artifactHtml.includes('metadata only'));
+  assert.ok(artifactHtml.includes('havoc unavailable'));
+  const artifactChips = elements.get('artifact-backends').innerHTML;
+  assert.ok(artifactChips.includes('&lt;img src=x onerror=alert(1)&gt;'));
+  assert.ok(!/<img\b/i.test(artifactChips));
+
   console.log('portal security, escaping and UI contract checks passed');
 })().catch(err => {
   console.error(err);

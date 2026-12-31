@@ -252,6 +252,22 @@ implants.
   wait (`OPS_SESSION_BACKEND_TIMEOUT`, default 12s), returning `count`,
   `sessions`, and per-backend `backends` status. `GET /api/sessions` is a
   backward-compatible alias returning the same keys plus `note`.
+- **Live Meridian DNS frames:** the Meridian DNS listener writes structured
+  `dns_frame` events (`marker` `uk`/`uc`/`ue`/`g`, `msgid`, optional `seq`,
+  `chunk_len`, `chunks`, `status`, `ip`) to `/root/.meridian/events.jsonl`; no
+  encoded chunk payload is logged. `GET /api/ops/meridian/events?limit=&since=`
+  reads a bounded tail (256 KiB, max 500 events) via read-only `docker exec`
+  and returns only sanitized framing metadata. Tab 3 renders this live feed
+  alongside the static dissector.
+- **Artifact / loot browser:** `GET /api/ops/artifacts` concurrently lists
+  safe metadata for Meridian `builtin/download` results, Havoc Download loot
+  under `/opt/havoc/teamserver/data/loot/.../agents/*/Download`, and Mythic
+  agent-downloaded files from `filemeta`/`agentstorage`. Only metadata is
+  returned (no base64/file bytes). Per-backend failures are
+  reported in `backends`; `GET /api/ops/artifacts/{backend}/{artifact_id}`
+  returns an authenticated blob download with a sanitized filename and 10 MiB
+  cap. Mythic rows with metadata but no stored `agentstorage` bytes report
+  `bytes_available: false` (download returns 409).
 - **Portal Docker Socket Trust Boundary:** the portal also mounts
   `/var/run/docker.sock:ro` and uses `docker exec` for headless C2 management;
   see the security note below and in `README.md`.

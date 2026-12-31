@@ -422,6 +422,46 @@ def test_dns_oversize_response_refused(tmp_path):
     assert _ask(resolver, "g.abcdef04.c2.test") == ["err"]
 
 
+def test_dns_frame_events_emitted_and_json_fields(tmp_path, caplog):
+    """FEAT-01: live DNS viewer consumes structured uk/uc/ue/g frame events."""
+    import json
+
+    from meridian.logging import JsonFormatter
+
+    resolver, calls = _dns_resolver(tmp_path, responder=b"hello")
+    with caplog.at_level("INFO", logger="meridian.listener"):
+        assert _ask(resolver, f"uk.aaaa0001.0.{_b32(b'kex')}.c2.test") == ["ok"]
+        assert _ask(resolver, f"uc.bbbb0002.0.{_b32(b'hi')}.c2.test") == ["ok"]
+        assert _ask(resolver, f"uc.cccc0003.0.{_b32(b'C' * 36)}.c2.test") == ["ok"]
+        assert _ask(resolver, "ue.cccc0003.1.c2.test") == ["ok"]
+        assert _ask(resolver, "g.dddd0004.c2.test") == ["P"]
+        assert _ask(resolver, f"uc.eeee0005.0.{_b32(b'hi')}.c2.test") == ["ok"]
+        assert _ask(resolver, "g.eeee0005.c2.test") not in (["P"], ["err"])
+
+    frames = [r for r in caplog.records
+              if getattr(r, "event", None) == "dns_frame"]
+    markers = {f.marker for f in frames}
+    assert markers == {"uk", "uc", "ue", "g"}
+    assert any(f.marker == "uk" and f.status == "dispatched"
+               and f.seq == 0 and f.chunk_len == 3 for f in frames)
+    assert any(f.marker == "uc" and f.status == "buffered"
+               and f.seq == 0 and f.chunk_len == 36 for f in frames)
+    assert any(f.marker == "ue" and f.status == "dispatched"
+               and f.chunks == 1 for f in frames)
+    assert any(f.marker == "g" and f.status == "pending" for f in frames)
+    assert any(f.marker == "g" and f.status == "response"
+               and f.chunks >= 1 for f in frames)
+
+    encoded = _b32(b"kex")
+    for record in frames:
+        obj = json.loads(JsonFormatter().format(record))
+        assert obj["event"] == "dns_frame"
+        assert obj["marker"] in ("uk", "uc", "ue", "g")
+        assert obj["msgid"]
+        assert "chunk_b32" not in obj
+        assert encoded not in json.dumps(obj)
+
+
 def test_dns_saturation_refused(tmp_path, monkeypatch):
     import meridian.listeners.dns_listener as dns_mod
 

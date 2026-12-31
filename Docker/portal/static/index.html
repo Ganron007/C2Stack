@@ -244,6 +244,39 @@
             </ul>
           </div>
         </div>
+
+        <div class="card dns-live-card">
+          <div class="config-drift-head">
+            <div>
+              <h3>📡 Live Meridian DNS Frames</h3>
+              <p class="pane-sub">Real <code>uk</code>/<code>uc</code>/<code>ue</code>/<code>g</code>
+                frames read from Meridian's bounded event log. The static dissector above is a
+                teaching generator; this feed shows actual traffic observed by the running listener.</p>
+            </div>
+            <div class="dns-live-actions">
+              <button class="btn btn-outline" id="dns-live-refresh">↻ Refresh</button>
+              <label class="auto-refresh">
+                <input type="checkbox" id="dns-live-auto"> auto (3s)
+              </label>
+            </div>
+          </div>
+          <div class="hint-inline" id="dns-live-status">Loading live DNS frames…</div>
+          <table class="waterfall-table dns-live-table">
+            <thead>
+              <tr>
+                <th>Time (UTC)</th>
+                <th>Frame</th>
+                <th>Msg ID</th>
+                <th>Seq / Chunks</th>
+                <th>Status</th>
+                <th>Source</th>
+              </tr>
+            </thead>
+            <tbody id="dns-live-tbody">
+              <tr><td colspan="6" class="empty-row">No live DNS frames observed yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
       </section>
 
       <!-- TAB 4: PAYLOAD STUDIO -->
@@ -417,6 +450,35 @@
               <pre class="ops-output" id="ops-output">Results appear here.</pre>
             </div>
           </div>
+        </div>
+
+        <div class="card artifact-card">
+          <div class="config-drift-head">
+            <div>
+              <h3>🗂 Artifact / Loot Browser</h3>
+              <p class="pane-sub">Downloaded files from Meridian, Havoc, and Mythic via
+                authenticated blob fetch. A backend that is down or has no stored bytes is
+                reported explicitly.</p>
+            </div>
+            <button class="btn btn-outline" id="artifact-refresh">↻ Refresh Artifacts</button>
+          </div>
+          <div class="backend-chips" id="artifact-backends"></div>
+          <div class="hint-inline" id="artifact-status">Not loaded yet.</div>
+          <table class="fleet-table artifact-table">
+            <thead>
+              <tr>
+                <th>Backend</th>
+                <th>Name / Path</th>
+                <th>Size</th>
+                <th>Modified (UTC)</th>
+                <th>Status</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="artifact-tbody">
+              <tr><td colspan="6" class="empty-row">Loading artifacts…</td></tr>
+            </tbody>
+          </table>
         </div>
 
         <!-- Payload build: real server-side compiles -->

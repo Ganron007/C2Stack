@@ -124,6 +124,8 @@ function initTabs() {
       // Opening the Operations Console should show live sessions without
       // the operator having to press Refresh (the query polls every backend).
       if (targetTab === 'tab-ops' && typeof opsRefresh === 'function') opsRefresh();
+      if (targetTab === 'tab-ops' && typeof artifactRefresh === 'function') artifactRefresh();
+      if (targetTab === 'tab-dns' && typeof dnsLiveRefresh === 'function') dnsLiveRefresh();
     });
   });
 }
@@ -362,6 +364,101 @@ function renderTrace(data, diagram, backendDetail) {
 // ==========================================================================
 // 4. Tab 3: DNS Covert Dissector
 // ==========================================================================
+let dnsLiveEvents = [];
+let dnsLiveSince = null;
+let dnsLiveTimer = null;
+const dnsLiveSeen = new Set();
+const DNS_FRAME_LABELS = {
+  uk: 'KEX upload',
+  uc: 'Check-in upload',
+  ue: 'Upload end',
+  g: 'Response poll',
+};
+const DNS_STATUS_CLASSES = {
+  dispatched: 'running',
+  response: 'running',
+  buffered: 'warn',
+  pending: 'warn',
+  replay: 'warn',
+  incomplete: 'warn',
+  dispatch_error: 'warn',
+  too_large: 'warn',
+  rejected: 'stopped',
+  crypto_reject: 'stopped',
+  err: 'stopped',
+};
+
+function dnsLiveEventKey(ev) {
+  return [ev.ts, ev.marker, ev.msgid, ev.seq, ev.chunks, ev.status].join('|');
+}
+
+function dnsRenderLiveFrames() {
+  const tbody = document.getElementById('dns-live-tbody');
+  const status = document.getElementById('dns-live-status');
+  if (!tbody || !status) return;
+  if (!dnsLiveEvents.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="empty-row">' +
+      'No live DNS frames observed yet.</td></tr>';
+    status.textContent = 'No live DNS frames observed yet.';
+    status.className = 'hint-inline';
+    return;
+  }
+  tbody.innerHTML = dnsLiveEvents.slice().reverse().map(ev => {
+    const marker = String(ev.marker || '?');
+    const label = DNS_FRAME_LABELS[marker] || marker;
+    const cls = DNS_STATUS_CLASSES[ev.status] || 'stopped';
+    const detail = [
+      ev.seq !== null && ev.seq !== undefined ? 'seq ' + ev.seq : '',
+      ev.chunk_len !== null && ev.chunk_len !== undefined ? ev.chunk_len + 'B' : '',
+      ev.chunks !== null && ev.chunks !== undefined ? ev.chunks + ' chunk(s)' : '',
+    ].filter(Boolean).join(' · ') || '-';
+    return '<tr>' +
+      '<td><code>' + esc(ev.ts || '-') + '</code></td>' +
+      '<td><span class="status-badge running">' + esc(marker) + '</span> ' + esc(label) + '</td>' +
+      '<td><code>' + esc(ev.msgid || '-') + '</code></td>' +
+      '<td>' + esc(detail) + '</td>' +
+      '<td><span class="status-badge ' + esc(cls) + '">' +
+        esc(ev.status || 'unknown') + '</span></td>' +
+      '<td><code>' + esc(ev.ip || '-') + '</code></td>' +
+      '</tr>';
+  }).join('');
+  status.textContent = dnsLiveEvents.length + ' live DNS frame(s) shown' +
+    (dnsLiveSince ? ' · cursor ' + dnsLiveSince : '');
+  status.className = 'hint-inline';
+}
+
+async function dnsLiveRefresh() {
+  const status = document.getElementById('dns-live-status');
+  try {
+    let url = '/api/ops/meridian/events?limit=100';
+    if (dnsLiveSince) url += '&since=' + encodeURIComponent(dnsLiveSince);
+    const res = await fetch(url);
+    let data = {};
+    try { data = await res.json(); } catch (err) { data = {}; }
+    if (!res.ok) throw new Error((data && data.detail) || ('HTTP ' + res.status));
+    const incoming = Array.isArray(data.events) ? data.events : [];
+    incoming.forEach(ev => {
+      if (!ev || typeof ev !== 'object') return;
+      const key = dnsLiveEventKey(ev);
+      if (dnsLiveSeen.has(key)) return;
+      dnsLiveSeen.add(key);
+      dnsLiveEvents.push(ev);
+    });
+    if (data.cursor) dnsLiveSince = data.cursor;
+    dnsLiveEvents.sort((a, b) =>
+      String(a.ts || '').localeCompare(String(b.ts || '')));
+    if (dnsLiveEvents.length > 200) {
+      dnsLiveEvents = dnsLiveEvents.slice(-200);
+    }
+    dnsRenderLiveFrames();
+  } catch (err) {
+    if (status) {
+      status.textContent = 'Live DNS frames unavailable: ' + err.message;
+      status.className = 'hint-inline err';
+    }
+  }
+}
+
 function initDnsDissector() {
   const payloadInput = document.getElementById('dns-payload-input');
   const sessionInput = document.getElementById('dns-session-input');
@@ -424,6 +521,17 @@ function initDnsDissector() {
 
   if (btn) btn.addEventListener('click', runDissection);
   runDissection();
+
+  const liveRefresh = document.getElementById('dns-live-refresh');
+  const liveAuto = document.getElementById('dns-live-auto');
+  if (liveRefresh) liveRefresh.addEventListener('click', dnsLiveRefresh);
+  if (liveAuto) {
+    liveAuto.addEventListener('change', e => {
+      if (dnsLiveTimer) { clearInterval(dnsLiveTimer); dnsLiveTimer = null; }
+      if (e.target.checked) dnsLiveTimer = setInterval(dnsLiveRefresh, 3000);
+    });
+  }
+  dnsLiveRefresh();
 }
 
 // ==========================================================================
@@ -1122,12 +1230,119 @@ async function opsRunMythicBuild(out, btn) {
   }
 }
 
+let artifactData = null;
+
+function artifactFormatSize(size) {
+  const n = Number(size);
+  if (!Number.isFinite(n) || n < 0) return '?';
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / (1024 * 1024)).toFixed(1) + ' MB';
+}
+
+function artifactRender(data) {
+  const tbody = document.getElementById('artifact-tbody');
+  const status = document.getElementById('artifact-status');
+  const chips = document.getElementById('artifact-backends');
+  if (!tbody || !status) return;
+  if (!data || typeof data !== 'object') {
+    status.textContent = 'Artifact listing unavailable.';
+    status.className = 'hint-inline err';
+    return;
+  }
+  const artifacts = Array.isArray(data.artifacts) ? data.artifacts : [];
+  const backends = data.backends || {};
+  const names = Object.keys(backends);
+  if (chips) {
+    chips.innerHTML = names.map(name => {
+      const info = backends[name] || {};
+      const cls = info.ok ? 'ok' : 'down';
+      const detail = info.ok
+        ? (info.count || 0) + ' artifact(s)'
+        : (info.error || 'unreachable');
+      return '<div class="backend-chip ' + cls + '">' +
+        '<span class="dot"></span><span class="name">' +
+        esc(name) + '</span><span class="detail" title="' +
+        esc(detail) + '">' + esc(detail) + '</span></div>';
+    }).join('');
+  }
+  const rows = artifacts.map(a => {
+    const backend = String(a.backend || '?');
+    const name = String(a.name || a.path || '(unnamed)');
+    const path = String(a.path || '');
+    const available = a.bytes_available === true && !!a.download_url;
+    const badge = available
+      ? '<span class="status-badge running">READY</span>'
+      : '<span class="status-badge stopped">BYTES UNAVAILABLE</span>';
+    const action = available
+      ? '<button class="btn btn-sm btn-secondary" data-artifact-url="' +
+        esc(a.download_url) + '" data-artifact-name="' +
+        esc(name) + '">⬇ Download</button>'
+      : '<span class="hint-inline">metadata only</span>';
+    return '<tr>' +
+      '<td><span class="fw-tag">' + esc(backend.toUpperCase()) + '</span></td>' +
+      '<td><strong>' + esc(name) + '</strong>' +
+        (path && path !== name
+          ? '<br><small class="artifact-path">' + esc(path) + '</small>'
+          : '') + '</td>' +
+      '<td>' + esc(artifactFormatSize(a.size)) + '</td>' +
+      '<td><code>' + esc(a.modified || '-') + '</code></td>' +
+      '<td>' + badge + '</td><td>' + action + '</td>' +
+      '</tr>';
+  }).join('');
+  const downRows = names.filter(name => !(backends[name] || {}).ok)
+    .map(name => '<tr><td colspan="6" style="color:var(--crimson-glow);">' +
+      esc(name) + ' unavailable - ' +
+      esc((backends[name] || {}).error || 'unreachable') + '</td></tr>').join('');
+  if (!rows && !downRows) {
+    tbody.innerHTML = '<tr><td colspan="6" class="empty-row">' +
+      'No downloaded artifacts found across Meridian, Havoc, or Mythic.</td></tr>';
+  } else {
+    tbody.innerHTML = rows + downRows;
+    tbody.querySelectorAll('[data-artifact-url]').forEach(btn => {
+      btn.addEventListener('click', () =>
+        authenticatedDownload(
+          btn.getAttribute('data-artifact-url'),
+          btn.getAttribute('data-artifact-name') || 'artifact.bin'));
+    });
+  }
+  const errorCount = names.filter(name => !(backends[name] || {}).ok).length;
+  status.textContent = artifacts.length + ' artifact(s)' +
+    (errorCount ? ' · ' + errorCount + ' backend unavailable' : '');
+  status.className = 'hint-inline' + (errorCount ? ' warn' : '');
+}
+
+async function artifactRefresh() {
+  const status = document.getElementById('artifact-status');
+  if (status) {
+    status.textContent = 'Loading artifacts…';
+    status.className = 'hint-inline';
+  }
+  try {
+    const res = await fetch('/api/ops/artifacts');
+    let data = {};
+    try { data = await res.json(); } catch (err) { data = {}; }
+    if (!res.ok) throw new Error((data && data.detail) || ('HTTP ' + res.status));
+    artifactData = data;
+    artifactRender(data);
+  } catch (err) {
+    artifactData = null;
+    if (status) {
+      status.textContent = 'Artifacts unavailable: ' + err.message;
+      status.className = 'hint-inline err';
+    }
+  }
+}
+window.artifactRefresh = artifactRefresh;
+
 function initOpsConsole() {
   // Populate immediately - without this the table sits on its
   // "Loading live sessions." placeholder until the operator presses
   // Refresh (or ticks auto-refresh). The query takes a few seconds
   // because every backend is polled sequentially.
   opsRefresh();
+  artifactRefresh();
+  document.getElementById('artifact-refresh').addEventListener('click', artifactRefresh);
   // Load the tasking vocabularies in the background; preset buttons upgrade
   // to catalogue examples (with help text) once it arrives.
   opsLoadCatalogues().then(() => {

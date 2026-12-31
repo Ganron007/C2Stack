@@ -1062,6 +1062,12 @@ body {
   border: 1px solid rgba(245, 158, 11, .45);
 }
 
+/* ---- Live Meridian DNS frame stream ---- */
+.dns-live-card { margin-top: 1rem; }
+.dns-live-actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.dns-live-table { margin-top: .65rem; }
+.dns-live-table td { font-size: .76rem; vertical-align: top; }
+
 .ops-target {
   padding: .6rem .75rem; border-radius: 6px; margin-bottom: .85rem;
   border: 1px solid var(--border-dim); background: var(--bg-secondary);
@@ -1095,6 +1101,14 @@ body {
 }
 .ops-output.err { color: #ff9a9a; border-color: rgba(255, 90, 90, .45); }
 .ops-output.busy { color: var(--amber-light); }
+
+.artifact-card { margin-top: 1rem; }
+.artifact-table { margin-top: .55rem; }
+.artifact-table td { font-size: .76rem; vertical-align: top; }
+.artifact-path {
+  color: var(--text-muted); font-family: var(--font-mono);
+  font-size: .7rem; word-break: break-all;
+}
 
 .ops-build { margin-top: 1rem; }
 .build-row { display: flex; flex-wrap: wrap; gap: .75rem; align-items: flex-end; }

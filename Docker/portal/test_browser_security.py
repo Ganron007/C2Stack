@@ -114,6 +114,52 @@ def test_portal_csp_allows_app_and_blocks_inline_scripts_and_handlers(monkeypatc
                 }
             elif path.endswith("/api/ops/catalogues"):
                 payload = {"catalogues": {}}
+            elif path.endswith("/api/ops/artifacts"):
+                payload = {
+                    "ok": True,
+                    "count": 2,
+                    "artifacts": [
+                        {
+                            "id": "m1",
+                            "backend": "meridian",
+                            "name": hostile,
+                            "path": hostile,
+                            "size": 824,
+                            "modified": "2027-01-01T00:00:00+00:00",
+                            "bytes_available": True,
+                            "download_url": "/api/ops/artifacts/meridian/m1",
+                        },
+                        {
+                            "id": "y1",
+                            "backend": "mythic",
+                            "name": "metadata.txt",
+                            "path": "WS01",
+                            "size": 13,
+                            "modified": "2026-10-03T20:49:41Z",
+                            "bytes_available": False,
+                            "download_url": None,
+                        },
+                    ],
+                    "backends": {
+                        "meridian": {"ok": True, "count": 1},
+                        "havoc": {"ok": False, "error": hostile},
+                        "mythic": {"ok": True, "count": 1},
+                    },
+                }
+            elif path.endswith("/api/ops/meridian/events"):
+                payload = {
+                    "ok": True,
+                    "events": [{
+                        "ts": "2027-01-01T00:00:01+00:00",
+                        "marker": "uk",
+                        "msgid": hostile,
+                        "seq": 0,
+                        "chunk_len": 36,
+                        "status": "dispatched",
+                        "ip": hostile,
+                    }],
+                    "cursor": "2027-01-01T00:00:01+00:00",
+                }
             elif path.endswith("/api/config/drift"):
                 payload = {
                     "ok": True,
@@ -213,6 +259,23 @@ def test_portal_csp_allows_app_and_blocks_inline_scripts_and_handlers(monkeypatc
         assert page.locator("#backend-chips").get_by_text(hostile, exact=False).count() > 0
         assert page.evaluate("window.__c2stackXss") == 0
         assert not task_requests
+
+        page.locator("#artifact-tbody tr").first.wait_for(state="visible")
+        artifact_text = page.locator("#artifact-tbody").text_content() or ""
+        assert hostile in artifact_text
+        assert page.locator("#artifact-tbody img, #artifact-backends img").count() == 0
+        assert page.locator("#artifact-backends").get_by_text(hostile, exact=False).count() > 0
+        assert page.locator("#artifact-tbody").get_by_text(
+            "BYTES UNAVAILABLE", exact=False).count() > 0
+        assert page.evaluate("window.__c2stackXss") == 0
+
+        page.locator('.tab-btn[data-tab="tab-dns"]').click()
+        page.locator("#dns-live-tbody tr").first.wait_for(state="visible")
+        dns_live_text = page.locator("#dns-live-tbody").text_content() or ""
+        assert hostile in dns_live_text
+        assert page.locator("#dns-live-tbody img").count() == 0
+        assert page.locator("#dns-live-status").text_content()
+        assert page.evaluate("window.__c2stackXss") == 0
 
         page.locator('.tab-btn[data-tab="tab-config"]').click()
         page.locator("#config-drift-targets .drift-card").first.wait_for(state="visible")

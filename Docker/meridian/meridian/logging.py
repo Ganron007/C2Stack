@@ -32,7 +32,8 @@ class JsonFormatter(logging.Formatter):
             data["msg"] = record.getMessage()
         for key in ("event", "session_id", "task_id", "result_id", "hostname",
                     "os", "arch", "listener", "transport", "mod", "status",
-                    "interval", "jitter", "ip", "ua", "pid", "user", "task_args"):
+                    "interval", "jitter", "ip", "ua", "pid", "user", "task_args",
+                    "marker", "msgid", "seq", "chunk_len", "chunks", "bytes"):
             if hasattr(record, key):
                 data[key] = getattr(record, key)
         if record.exc_info:

@@ -143,9 +143,10 @@ Current Compose layout: **12 containers without Kali** (5 default + 6 `mythic` p
 C2Stack ships with an integrated web management and educational portal:
 - **Container Stack Controller**: Real-time health monitoring and 1-click lifecycle controls (start, stop, restart, logs) for all six monitored services (redirector, Meridian, Sliver, Havoc, Adaptix, Mythic) via Docker socket integration.
 - **Live Redirector Visualizer**: Interactive packet flow tracing showing how a matching configured header and URI prefix route a request to a framework service, while a request without the configured header receives the **CloudEdge CDN Decoy Page**. The header is a routing gate, not operator authentication.
-- **Meridian DNS Covert Channel Dissector**: Educational waterfall showing Base32 chunking (RFC 1035 labels), sequence tracking, and wire encryption over UDP 5353.
+- **Meridian DNS Covert Channel Dissector & Live Frame Stream**: Educational waterfall showing Base32 chunking (RFC 1035 labels), sequence tracking, and wire encryption over UDP 5353, plus a bounded live feed of real `uk`/`uc`/`ue`/`g` frames from Meridian's event log.
 - **Cross-Framework Payload Studio**: One-click copy for PowerShell stagers, bash commands, and binary compilations across all 5 frameworks with detection metadata (Sysmon Event IDs, Sigma signatures).
-- **Active Fleet Radar**: Unified live session table aggregating active beacons across Meridian, Sliver, Havoc, Adaptix, and Mythic. Portal API details (authenticated downloads, task correlation, parallel sessions, alias endpoint, Docker socket trust boundary) are documented in [Doc/Docker.md](Doc/Docker.md).
+- **Artifact / Loot Browser**: Unified Operations Console drawer for Meridian downloads, Havoc loot, and Mythic agent-downloaded files, using authenticated blob downloads and explicit unavailable/error states.
+- **Active Fleet Radar**: Unified live session table aggregating active beacons across Meridian, Sliver, Havoc, Adaptix, and Mythic. Portal API details (authenticated downloads, task correlation, parallel sessions, alias endpoint, live DNS events, artifact browser, Docker socket trust boundary) are documented in [Doc/Docker.md](Doc/Docker.md).
 
 ### Portal Docker Socket Trust Boundary
 

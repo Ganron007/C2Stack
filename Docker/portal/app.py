@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -534,6 +534,18 @@ def ops_sliver_tasks(beacon_id: str) -> dict[str, Any]:
     import sliver_client as sc
     try:
         return {"ok": True, "tasks": sc.beacon_tasks(beacon_id)}
+    except cb.BackendError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/api/ops/meridian/events")
+def ops_meridian_events(
+    limit: int = Query(default=100, ge=1, le=500),
+    since: str | None = Query(default=None, max_length=64),
+) -> dict[str, Any]:
+    """Bounded live Meridian DNS frame events (read-only events.jsonl tail)."""
+    try:
+        return cb.meridian_events(limit=limit, since=since)
     except cb.BackendError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -2077,6 +2089,9 @@ def _adaptix_alive(agent: dict) -> bool:
 
 SESSION_BACKEND_TIMEOUT = float(
     os.environ.get("OPS_SESSION_BACKEND_TIMEOUT", "12"))
+_ARTIFACT_BACKEND_TIMEOUT = float(
+    os.environ.get("OPS_ARTIFACT_BACKEND_TIMEOUT", "15"))
+_ARTIFACT_BACKEND_ORDER = ("meridian", "havoc", "mythic")
 _SESSION_BACKEND_ORDER = ("mythic", "meridian", "havoc", "adaptix", "sliver")
 
 
@@ -2206,6 +2221,103 @@ def ops_sessions() -> dict[str, Any]:
         executor.shutdown(wait=False, cancel_futures=True)
 
     return {"count": len(sessions), "sessions": sessions, "backends": backends}
+
+
+@app.get("/api/ops/artifacts")
+def ops_artifacts() -> dict[str, Any]:
+    """Unified metadata for downloadable artifacts across Meridian, Havoc, Mythic.
+
+    Queries are bounded and concurrent; a backend failure is reported per
+    backend rather than hiding artifacts from the others. Raw bytes are never
+    included in this listing - downloads use the authenticated blob endpoint.
+    """
+    probes = {
+        "meridian": cb.meridian_artifacts,
+        "havoc": cb.havoc_artifacts,
+        "mythic": cb.mythic_artifacts,
+    }
+    artifacts: list[dict[str, Any]] = []
+    backends: dict[str, Any] = {}
+    executor = ThreadPoolExecutor(
+        max_workers=3, thread_name_prefix="ops-artifacts")
+    try:
+        futures = {
+            name: executor.submit(probes[name])
+            for name in _ARTIFACT_BACKEND_ORDER
+        }
+        for name in _ARTIFACT_BACKEND_ORDER:
+            try:
+                rows = futures[name].result(timeout=_ARTIFACT_BACKEND_TIMEOUT)
+            except FuturesTimeoutError:
+                backends[name] = {
+                    "ok": False,
+                    "error": f"query timed out after {_ARTIFACT_BACKEND_TIMEOUT:g}s",
+                }
+                continue
+            except Exception as exc:  # noqa: BLE001
+                backends[name] = {"ok": False, "error": str(exc)[:200]}
+                continue
+            if not isinstance(rows, list):
+                rows = []
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                item = dict(row)
+                item["download_url"] = (
+                    f"/api/ops/artifacts/{name}/{item.get('id')}"
+                    if item.get("bytes_available") and item.get("id") else None
+                )
+                artifacts.append(item)
+            backends[name] = {"ok": True, "count": len(rows)}
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+    artifacts.sort(
+        key=lambda item: (str(item.get("modified") or ""),
+                          str(item.get("id") or "")),
+        reverse=True,
+    )
+    return {
+        "ok": True,
+        "count": len(artifacts),
+        "artifacts": artifacts,
+        "backends": backends,
+    }
+
+
+def _safe_artifact_filename(name: str) -> str:
+    raw = str(name or "").replace("\\", "/").split("/")[-1]
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", raw).strip("._")
+    return (cleaned or "artifact.bin")[:120]
+
+
+@app.get("/api/ops/artifacts/{backend}/{artifact_id}")
+def ops_artifact_download(backend: str, artifact_id: str) -> Response:
+    """Authenticated read-only blob download from one artifact backend."""
+    fetchers = {
+        "meridian": cb.meridian_artifact_bytes,
+        "havoc": cb.havoc_artifact_bytes,
+        "mythic": cb.mythic_artifact_bytes,
+    }
+    fetch = fetchers.get(str(backend or "").lower())
+    if fetch is None:
+        raise HTTPException(status_code=404,
+                            detail=f"unknown artifact backend '{backend}'")
+    try:
+        data, filename = fetch(artifact_id)
+    except cb.ArtifactNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except cb.ArtifactUnavailable as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except cb.ArtifactTooLarge as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except cb.BackendError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    safe_name = _safe_artifact_filename(filename)
+    return Response(
+        content=data,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+    )
 
 
 @app.get("/api/ops/results")
