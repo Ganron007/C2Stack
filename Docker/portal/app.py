@@ -2087,6 +2087,53 @@ def _adaptix_alive(agent: dict) -> bool:
     return (_time.time() - float(tick)) < grace
 
 
+def _mythic_sleep_seconds(sleep_info: Any) -> float:
+    default = 10.0
+    if not sleep_info:
+        return default
+    try:
+        info = json.loads(str(sleep_info))
+    except (TypeError, ValueError):
+        return default
+    if isinstance(info, dict):
+        for key in ("interval", "sleep", "callback_interval"):
+            try:
+                value = float(info.get(key))
+            except (TypeError, ValueError):
+                continue
+            if value > 0:
+                return value
+    return default
+
+
+def _mythic_alive(row: dict[str, Any]) -> bool | None:
+    """Compute Mythic callback liveness from last_checkin, not just flags.
+
+    Mythic keeps historical callbacks active=`t`, dead=`f` until the same
+    fingerprint returns, so an ancient row otherwise looks permanently live.
+    Returns None when the check-in stamp is missing/unparseable (UI UNKNOWN).
+    """
+    if row.get("active") != "t" or row.get("dead") != "f":
+        return False
+    last = row.get("last_checkin")
+    if not last:
+        return None
+    text = str(last).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    else:
+        dt = dt.astimezone(UTC)
+    interval = _mythic_sleep_seconds(row.get("sleep_info"))
+    grace = max(150.0, interval * 8.0 + 60.0)
+    return (datetime.now(UTC) - dt).total_seconds() < grace
+
+
 SESSION_BACKEND_TIMEOUT = float(
     os.environ.get("OPS_SESSION_BACKEND_TIMEOUT", "12"))
 _ARTIFACT_BACKEND_TIMEOUT = float(
@@ -2098,9 +2145,10 @@ _SESSION_BACKEND_ORDER = ("mythic", "meridian", "havoc", "adaptix", "sliver")
 def _probe_mythic_sessions() -> list[dict[str, Any]]:
     rows = cb.mythic_psql(
         "SELECT id, host, user, pid, os, architecture, active, dead, "
-        "process_name, description, last_checkin FROM callback ORDER BY id DESC LIMIT 50;",
+        "process_name, description, last_checkin, sleep_info "
+        "FROM callback ORDER BY id DESC LIMIT 50;",
         ["id", "host", "user", "pid", "os", "architecture", "active", "dead",
-         "process_name", "description", "last_checkin"])
+         "process_name", "description", "last_checkin", "sleep_info"])
     sessions = []
     for r in rows:
         sessions.append({
@@ -2112,10 +2160,9 @@ def _probe_mythic_sessions() -> list[dict[str, Any]]:
             "pid": r.get("pid"),
             "process": r.get("process_name") or "?",
             "description": r.get("description") or "",
-            "is_alive": r.get("active") == "t" and r.get("dead") == "f",
+            "is_alive": _mythic_alive(r),
             # Mythic only marks callbacks dead when a new one with the
-            # same fingerprint arrives; expose the stamp so the UI can
-            # show freshness instead of implying every row is live.
+            # same fingerprint arrives; expose the check-in stamp too.
             "last_checkin": str(r.get("last_checkin") or ""),
         })
     return sessions

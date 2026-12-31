@@ -93,6 +93,36 @@ def test_ops_sessions_bounds_slow_backend(monkeypatch):
     assert result["count"] == 0
 
 
+def test_mythic_liveness_uses_last_checkin_age(monkeypatch):
+    from datetime import UTC, datetime
+
+    fresh = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
+    rows = [
+        {"id": "26", "host": "old", "user": "u", "pid": "1", "os": "Windows",
+         "architecture": "x64", "active": "t", "dead": "f",
+         "process_name": "p.exe", "description": "",
+         "last_checkin": "2026-10-11 20:07:14.001215", "sleep_info": ""},
+        {"id": "27", "host": "fresh", "user": "u", "pid": "2", "os": "Windows",
+         "architecture": "x64", "active": "t", "dead": "f",
+         "process_name": "p.exe", "description": "",
+         "last_checkin": fresh, "sleep_info": '{"interval": 10}'},
+        {"id": "28", "host": "dead", "user": "u", "pid": "3", "os": "Windows",
+         "architecture": "x64", "active": "f", "dead": "t",
+         "process_name": "p.exe", "description": "",
+         "last_checkin": fresh, "sleep_info": ""},
+        {"id": "29", "host": "unknown", "user": "u", "pid": "4", "os": "Windows",
+         "architecture": "x64", "active": "t", "dead": "f",
+         "process_name": "p.exe", "description": "",
+         "last_checkin": "", "sleep_info": ""},
+    ]
+    monkeypatch.setattr(cb, "mythic_psql", lambda sql, columns=None: rows)
+    sessions = {s["id"]: s for s in app_module._probe_mythic_sessions()}
+    assert sessions["26"]["is_alive"] is False
+    assert sessions["27"]["is_alive"] is True
+    assert sessions["28"]["is_alive"] is False
+    assert sessions["29"]["is_alive"] is None
+
+
 # DES-03: dynamic container resolution + dynamic config accessors.
 def test_resolve_container_uses_labels_and_compose_project_fallback(monkeypatch):
     monkeypatch.setenv("COMPOSE_PROJECT_NAME", "mylab")
