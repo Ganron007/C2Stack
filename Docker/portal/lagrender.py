@@ -173,7 +173,9 @@ def render_meridian() -> dict[str, Any]:
 
     Only the DNS domain is operator-facing here; host/port are the in-container
     binds the redirector proxies to. `interval`/`jitter` are not UI settings
-    because they are implant-visible tuning, not lab topology.
+    because they are implant-visible tuning, not lab topology. The HTTP
+    listener carries the configured route prefix and C2 header gate so rotating
+    either from Lab Config keeps backend and redirector in sync.
     """
     return {
         "interval": 30,
@@ -181,7 +183,10 @@ def render_meridian() -> dict[str, Any]:
         "store_results": "encrypted",
         "listeners": [
             {"name": "http-c2", "transport": "http", "host": "0.0.0.0",
-             "port": 8080, "domain": labconfig.get("meridian_dns_domain")},
+             "port": 8080, "domain": labconfig.get("meridian_dns_domain"),
+             "uri_prefix": labconfig.get("meridian_uri_prefix"),
+             "expect_header_name": labconfig.get("c2_header_name"),
+             "expect_header_value": labconfig.get("c2_header_value")},
             {"name": "dns-c2", "transport": "dns", "host": "0.0.0.0",
              "port": 5353, "domain": labconfig.get("meridian_dns_domain")},
         ],

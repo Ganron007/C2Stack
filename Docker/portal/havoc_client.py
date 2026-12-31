@@ -392,76 +392,82 @@ class HavocClient:
             raise BackendError(
                 "HAVOC_OPERATOR_PASSWORD is unset; run docker-bootstrap.sh or configure it in Docker/.env"
             )
-        async with websockets.connect(self._url(), ssl=self.ssl_ctx,
-                                      server_hostname=self.tls_server_name,
-                                      open_timeout=20, close_timeout=5,
-                                      max_size=64 * 1024 * 1024) as ws:
-            await ws.send(self._login_frame())
+        try:
+            async with websockets.connect(self._url(), ssl=self.ssl_ctx,
+                                          server_hostname=self.tls_server_name,
+                                          open_timeout=20, close_timeout=5,
+                                          max_size=64 * 1024 * 1024) as ws:
+                await ws.send(self._login_frame())
 
-            authenticated = False
-            request_sent = request_frame is None
-            sent_at = 0.0
-            hard_stop = time.time() + hard_deadline
-            collect_stop: float | None = None
+                authenticated = False
+                request_sent = request_frame is None
+                sent_at = 0.0
+                hard_stop = time.time() + hard_deadline
+                collect_stop: float | None = None
 
-            while time.time() < hard_stop:
-                now = time.time()
-                if collect_stop is not None and now >= collect_stop:
-                    break
-                try:
-                    raw = await asyncio.wait_for(
-                        ws.recv(), timeout=min(idle_timeout, 0.5) if
-                        (max_collect and authenticated) else idle_timeout)
-                except asyncio.TimeoutError:
-                    if authenticated and not request_sent:
-                        # The server is idle but we still owe it a request.
+                while time.time() < hard_stop:
+                    now = time.time()
+                    if collect_stop is not None and now >= collect_stop:
+                        break
+                    try:
+                        raw = await asyncio.wait_for(
+                            ws.recv(), timeout=min(idle_timeout, 0.5) if
+                            (max_collect and authenticated) else idle_timeout)
+                    except asyncio.TimeoutError:
+                        if authenticated and not request_sent:
+                            # The server is idle but we still owe it a request.
+                            request_sent = True
+                            await ws.send(request_frame)  # type: ignore[arg-type]
+                            continue
+                        if authenticated:
+                            break
+                        raise BackendError(
+                            "havoc: no reply to the login frame within "
+                            f"{idle_timeout}s (wrong user/password, or the "
+                            "teamserver rejected the connection)")
+
+                    try:
+                        msg = json.loads(raw)
+                    except (TypeError, ValueError):
+                        continue
+                    head = msg.get("Head") or {}
+                    body = msg.get("Body") or {}
+                    info = body.get("Info") or {}
+                    event, sub = head.get("Event"), body.get("SubEvent")
+
+                    if event == EV_INIT and sub == SE_LOGIN_ERR:
+                        raise BackendError(
+                            f"havoc login failed: {info.get('Message', 'unknown')}. "
+                            f"Check the user is in the profile's user list - the "
+                            f"teamserver rejects unknown users with UserDoNotExists.")
+                    if event == EV_INIT and sub == SE_LOGIN_OK:
+                        authenticated = True
+                        if max_collect:
+                            collect_stop = time.time() + max_collect
+                        if request_frame and not request_sent:
+                            # Let the initial burst (banner, listener list) land
+                            # first so the reply ordering stays predictable.
+                            sent_at = time.time()
+                        # Fall through so on_frame can observe the auth result too.
+                    elif authenticated and not request_sent and \
+                            time.time() - sent_at >= request_delay:
                         request_sent = True
                         await ws.send(request_frame)  # type: ignore[arg-type]
-                        continue
-                    if authenticated:
-                        break
-                    raise BackendError(
-                        "havoc: no reply to the login frame within "
-                        f"{idle_timeout}s (wrong user/password, or the "
-                        "teamserver rejected the connection)")
 
-                try:
-                    msg = json.loads(raw)
-                except (TypeError, ValueError):
-                    continue
-                head = msg.get("Head") or {}
-                body = msg.get("Body") or {}
-                info = body.get("Info") or {}
-                event, sub = head.get("Event"), body.get("SubEvent")
+                    result = on_frame(msg)
+                    if asyncio.iscoroutine(result):
+                        result = await result
+                    if result is not None:
+                        return result
 
-                if event == EV_INIT and sub == SE_LOGIN_ERR:
-                    raise BackendError(
-                        f"havoc login failed: {info.get('Message', 'unknown')}. "
-                        f"Check the user is in the profile's user list - the "
-                        f"teamserver rejects unknown users with UserDoNotExists.")
-                if event == EV_INIT and sub == SE_LOGIN_OK:
-                    authenticated = True
-                    if max_collect:
-                        collect_stop = time.time() + max_collect
-                    if request_frame and not request_sent:
-                        # Let the initial burst (banner, listener list) land
-                        # first so the reply ordering stays predictable.
-                        sent_at = time.time()
-                    # Fall through so on_frame can observe the auth result too.
-                elif authenticated and not request_sent and \
-                        time.time() - sent_at >= request_delay:
-                    request_sent = True
-                    await ws.send(request_frame)  # type: ignore[arg-type]
-
-                result = on_frame(msg)
-                if asyncio.iscoroutine(result):
-                    result = await result
-                if result is not None:
-                    return result
-
-            if not authenticated:
-                raise BackendError("havoc: connection closed before authentication")
-            return None
+                if not authenticated:
+                    raise BackendError("havoc: connection closed before authentication")
+                return None
+        except BackendError:
+            raise
+        except (OSError, ssl.SSLError, websockets.WebSocketException,
+                asyncio.TimeoutError) as exc:
+            raise BackendError(f"havoc: connection failed: {exc}") from exc
 
     async def login_and_scan(self) -> dict[str, Any]:
         """Authenticate and collect the listeners the teamserver knows about."""

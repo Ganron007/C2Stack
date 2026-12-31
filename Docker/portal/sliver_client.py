@@ -248,8 +248,10 @@ def task_beacon(beacon_id: str, command: str) -> dict[str, Any]:
         raise BackendError(f"could not parse command: {exc}") from exc
     if not argv:
         raise BackendError("empty command")
-    out = run_rc([f"beacons -i {beacon_id}", "execute -o " + " ".join(argv)],
-                 timeout=60)
+    out = run_rc([
+        f"beacons -i {beacon_id}",
+        "execute -o " + " ".join(shlex.quote(a) for a in argv),
+    ], timeout=60)
     m = re.search(r"Tasked beacon \S+ \(([0-9a-f]+)\)", out)
     if not m:
         raise BackendError(

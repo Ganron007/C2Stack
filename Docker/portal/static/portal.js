@@ -56,6 +56,44 @@ window.fetch = async function(input, init) {
   return res;
 };
 
+let _statusRefresh = null;
+
+async function authenticatedDownload(url, fallbackFilename) {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) {
+      let detail = 'HTTP ' + res.status;
+      try {
+        const data = await res.json();
+        if (data && data.detail) detail = data.detail;
+      } catch (err) { /* error body was not JSON */ }
+      throw new Error(detail);
+    }
+    const blob = await res.blob();
+    let filename = fallbackFilename || 'download.bin';
+    const disposition = res.headers && typeof res.headers.get === 'function'
+      ? res.headers.get('Content-Disposition') : null;
+    if (disposition) {
+      const match = /filename\*?=(?:UTF-8''|")?([^";]+)/i.exec(disposition);
+      if (match && match[1]) filename = decodeURIComponent(match[1].replace(/"/g, ''));
+    }
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    if (document.body && document.body.appendChild) {
+      document.body.appendChild(link);
+    }
+    if (typeof link.click === 'function') link.click();
+    if (document.body && document.body.removeChild) {
+      document.body.removeChild(link);
+    }
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  } catch (err) {
+    alert('Download failed: ' + err.message);
+  }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   initTabs();
   initStatusHUD();
@@ -164,6 +202,7 @@ async function initStatusHUD() {
     }
   }
 
+  _statusRefresh = fetchStatus;
   if (refreshBtn) refreshBtn.addEventListener('click', fetchStatus);
   if (syncBtn) syncBtn.addEventListener('click', fetchStatus);
   fetchStatus();
@@ -187,9 +226,15 @@ window.viewContainerLogs = async function(serviceName) {
 window.restartContainer = async function(serviceName) {
   try {
     const res = await fetch(`/api/containers/${serviceName}/action?action=restart`, { method: 'POST' });
-    const data = await res.json();
-    alert(`Restart command sent to ${serviceName}:\n${data.message || 'OK'}`);
-    window.location.reload();
+    let data = {};
+    try { data = await res.json(); } catch (err) { data = {}; }
+    if (!res.ok || data.status !== 'ok') {
+      const detail = data.detail || data.status || res.statusText || ('HTTP ' + res.status);
+      alert(`Failed to restart ${serviceName}: ${detail}`);
+      return;
+    }
+    alert(`Restart command sent to ${serviceName}:\n${data.status || 'ok'}`);
+    if (typeof _statusRefresh === 'function') await _statusRefresh();
   } catch (err) {
     alert(`Failed to trigger restart: ${err.message}`);
   }
@@ -211,24 +256,24 @@ function initRedirectorVisualizer() {
     pathInput.value = '/gateway/v1/telemetry';
     headerKInput.value = 'X-Request-ID';
     headerVInput.value = 'cadre-c2';
-    runTest();
+    runTest('POST');
   });
 
   document.getElementById('preset-scanner').addEventListener('click', () => {
     pathInput.value = '/';
     headerKInput.value = 'User-Agent';
     headerVInput.value = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ThreatHunter/1.0';
-    runTest();
+    runTest('GET');
   });
 
   document.getElementById('preset-mismatch').addEventListener('click', () => {
     pathInput.value = '/unknown/admin/login';
     headerKInput.value = 'X-Request-ID';
     headerVInput.value = 'cadre-c2';
-    runTest();
+    runTest('POST');
   });
 
-  async function runTest() {
+  async function runTest(method = 'POST') {
     diagram.innerHTML = '<div style="color:var(--text-muted);font-family:var(--font-mono);padding:20px;">Analyzing packet route...</div>';
 
     const headers = {};
@@ -247,50 +292,71 @@ function initRedirectorVisualizer() {
         body: JSON.stringify({
           url_path: pathInput.value.trim(),
           headers: headers,
-          method: 'POST',
+          method: method,
         })
       });
-      const data = await res.json();
-      renderTrace(opsProbeToTrace(data));
+      let data = {};
+      try { data = await res.json(); } catch (err) { data = {}; }
+      if (!res.ok) {
+        renderTrace(opsProbeToTrace({
+          ok: false,
+          verdict: 'unreachable',
+          url: pathInput.value.trim(),
+          method: method,
+          status: res.status,
+          error: (data && data.detail) || ('HTTP ' + res.status),
+        }), diagram, backendDetail);
+        return;
+      }
+      data.method = method;
+      renderTrace(opsProbeToTrace(data), diagram, backendDetail);
     } catch (err) {
       diagram.innerHTML = `<div style="color:var(--crimson-glow);">Simulation error: ${esc(err.message)}</div>`;
     }
   }
 
-  function renderTrace(data) {
-    diagram.innerHTML = '';
-    const trace = data.trace || [];
-
-    trace.forEach((step, idx) => {
-      const nodeEl = document.createElement('div');
-      const isShielded = step.status === 'shield_divert' || step.status === 'decoy_served';
-      const isVerified = step.status === 'header_verified' || step.status === 'c2_forwarded';
-
-      nodeEl.className = `flow-node ${isVerified ? 'active' : ''} ${isShielded ? 'shielded' : ''}`;
-      nodeEl.innerHTML = `
-        <div class="flow-node-step">Step ${esc(step.step)}</div>
-        <div class="flow-node-title">${esc(step.title)}</div>
-        <div class="flow-node-desc">${esc(step.detail)}</div>
-      `;
-      diagram.appendChild(nodeEl);
-
-      if (idx < trace.length - 1) {
-        const arrow = document.createElement('div');
-        arrow.className = 'flow-arrow';
-        arrow.textContent = '➔';
-        diagram.appendChild(arrow);
-      }
-    });
-
-    if (data.opsec_shielded) {
-      backendDetail.innerHTML = `<span style="color:var(--crimson-glow);">[DIVERTED TO DECOY]</span> The redirector returned the decoy page. Apache returned <strong>${esc(data.http_status)}</strong>. The request was not forwarded to a C2 backend.`;
-    } else {
-      backendDetail.innerHTML = `<span style="color:var(--green-glow);">[FORWARDED TO ${esc(data.framework ? data.framework.toUpperCase() : 'C2')}]</span> Internal Destination: <code>${esc(data.internal_endpoint)}</code> on the C2Stack service network.`;
-    }
-  }
-
-  if (testBtn) testBtn.addEventListener('click', runTest);
+  if (testBtn) testBtn.addEventListener('click', () => runTest('POST'));
   runTest();
+}
+
+function renderTrace(data, diagram, backendDetail) {
+  diagram.innerHTML = '';
+  const trace = data.trace || [];
+
+  trace.forEach((step, idx) => {
+    const nodeEl = document.createElement('div');
+    const isShielded = step.status === 'shield_divert' || step.status === 'decoy_served';
+    const isVerified = step.status === 'header_verified' || step.status === 'c2_forwarded';
+
+    nodeEl.className = `flow-node ${isVerified ? 'active' : ''} ${isShielded ? 'shielded' : ''}`;
+    nodeEl.innerHTML = `
+      <div class="flow-node-step">Step ${esc(step.step)}</div>
+      <div class="flow-node-title">${esc(step.title)}</div>
+      <div class="flow-node-desc">${esc(step.detail)}</div>
+    `;
+    diagram.appendChild(nodeEl);
+
+    if (idx < trace.length - 1) {
+      const arrow = document.createElement('div');
+      arrow.className = 'flow-arrow';
+      arrow.textContent = '➔';
+      diagram.appendChild(arrow);
+    }
+  });
+
+  const probe = data.probe || {};
+  const target = probe.url ? ` Target: <code>${esc(probe.url)}</code>.` : '';
+  if (probe.ok === false || probe.verdict === 'unreachable') {
+    backendDetail.innerHTML = `<span style="color:var(--crimson-glow);">[PROBE FAILED]</span> ${esc(probe.error || 'Redirector did not respond')}.${target}`;
+  } else if (probe.verdict === 'decoy') {
+    backendDetail.innerHTML = `<span style="color:var(--crimson-glow);">[DIVERTED TO DECOY]</span> The redirector returned the decoy page (HTTP <strong>${esc(probe.status)}</strong>, ${esc(probe.bytes)} bytes). The request was not forwarded to a C2 backend.`;
+  } else if (probe.verdict === 'backend_down') {
+    backendDetail.innerHTML = `<span style="color:var(--crimson-glow);">[BACKEND DOWN]</span> The route matched but the backend refused the connection (HTTP <strong>${esc(probe.status)}</strong>).${target}`;
+  } else if (probe.verdict === 'backend') {
+    backendDetail.innerHTML = `<span style="color:var(--green-glow);">[FORWARDED TO C2]</span> The redirector reached a C2 backend (HTTP <strong>${esc(probe.status)}</strong>, ${esc(probe.bytes)} bytes).${target}`;
+  } else {
+    backendDetail.innerHTML = `<span style="color:var(--crimson-glow);">[UNKNOWN PROBE RESULT]</span> Verdict: <code>${esc(probe.verdict || 'unknown')}</code>.`;
+  }
 }
 
 // ==========================================================================
@@ -803,15 +869,19 @@ async function opsPollResults(sess, cmd, expectedTaskId, attempts = 12) {
       const data = await res.json();
       const rows = (data.results || []).filter(r => {
         const id = r.a_task_id || r.task_id;
-        const body = (r.a_message || r.a_text || r.stdout || '').trim();
-        return body && String(id || '') === expectedTaskId;
+        return String(id || '') === expectedTaskId;
       });
       if (!rows.length) continue;
       const text = rows.slice(0, 3).map(r => {
-        const body = (r.a_text && r.a_text.trim()) || r.a_message || r.stdout;
+        const body = ((r.a_text && r.a_text.trim()) || r.a_message || r.stdout || '').trim();
+        const stderr = ((r.stderr_b64 && r.stderr_b64.trim()) || r.stderr || '').trim();
         const head = r.a_cmdline || r.module || 'task';
-        const exit = r.exit_code != null && r.module ? '\n(exit ' + r.exit_code + ')' : '';
-        return '$ ' + head + '\n' + String(body).trim() + exit;
+        const exit = r.exit_code != null ? '\n(exit ' + r.exit_code + ')' : '';
+        let block = '$ ' + head;
+        if (body) block += '\n' + body;
+        if (stderr) block += '\n[stderr]\n' + stderr;
+        if (!body && !stderr) block += '\n(no output)';
+        return block + exit;
       }).join('\n\n');
       out.className = 'ops-output';
       out.textContent = text;
@@ -833,11 +903,10 @@ function opsShowResult(backend, data) {
 
   if (backend === 'havoc') {
     const r = data.result || {};
-    if ((r.errors || []).length) {
-      text = (r.errors || []).join('\n');
-    } else {
-      text = r.output || '(no output returned)';
-    }
+    const parts = [];
+    if (r.output) parts.push(r.output);
+    if ((r.errors || []).length) parts.push((r.errors || []).join('\n'));
+    text = parts.length ? parts.join('\n') : '(no output returned)';
     meta.textContent = 'task ' + (r.task_id || '') + ' · ' + (r.raw_chunks || 0) + ' frames';
   } else if (backend === 'adaptix') {
     // Real output lives in a_message for most AxScript commands (getuid,
@@ -887,6 +956,20 @@ function opsShowResult(backend, data) {
   opsSetOutput(text, text.startsWith('(no output') ? '' : '');
 }
 
+function sliverBuildArch(arch) {
+  return arch === 'x86' ? '386' : 'amd64';
+}
+
+function havocBuildFormat(fmt) {
+  const formats = {
+    'Exe': 'Windows Exe',
+    'Service Exe': 'Windows Service Exe',
+    'DLL': 'Windows Dll',
+    'Shellcode': 'Windows Shellcode',
+  };
+  return formats[fmt] || fmt || 'Windows Exe';
+}
+
 async function opsRunBuild() {
   const fw = document.getElementById('build-fw').value;
   const out = document.getElementById('build-output');
@@ -896,23 +979,15 @@ async function opsRunBuild() {
   const sleep = document.getElementById('build-sleep').value;
 
   btn.disabled = true;
+  const buildIntro = {
+    havoc: 'Havoc compiles Demon payloads server-side; the first build can take '
+      + '30-90s while the mingw cross-gcc runs.\n\n',
+    sliver: 'Sliver compiles with garble (~40s warm, minutes cold).\n\n',
+    mythic: 'Mythic/Apollo compiles server-side with dotnet (can take minutes).\n\n',
+    adaptix: 'Adaptix compiles the beacon server-side with mingw g++.\n\n',
+  }[fw] || 'Building payload server-side.\n\n';
   out.className = 'ops-output build-out busy';
-  out.textContent = (fw === 'havoc'
-    ? 'Havoc compiles Demon payloads server-side; the first build can take '
-      + '30-90s while the mingw cross-gcc runs.\n\n'
-    : 'Adaptix compiles the beacon server-side with mingw g++.\n\n')
-    + 'building…';
-
-  // Victim-facing redirector IP for implant callback URLs (env-driven;
-  // falls back to the lab default if /api/status is unreachable).
-  let victimIp = '192.168.100.1';
-  try {
-    const st = await fetch('/api/status');
-    if (st.ok) {
-      const sj = await st.json();
-      if (sj.victim_redirector_ip) victimIp = sj.victim_redirector_ip;
-    }
-  } catch (err) { /* keep default */ }
+  out.textContent = buildIntro + 'building…';
 
   try {
     if (fw === 'mythic') {
@@ -926,12 +1001,13 @@ async function opsRunBuild() {
                format: fmt, sleep: sleep, jitter: 0 };
     } else if (fw === 'sliver') {
       url = '/api/ops/sliver/generate';
-      body = { kind: 'session', c2_url: victimIp + ':80/cloud/storage/objects',
-               target_os: 'windows', arch: 'amd64' };
-      out.textContent = 'Sliver compiles with garble (~40s warm, minutes cold).\n\nbuilding…';
+      // c2_url is omitted so the portal derives it from live labconfig
+      // (victim IP + redirector port + configured Sliver prefix).
+      body = { kind: 'session', target_os: 'windows',
+               arch: sliverBuildArch(arch) };
     } else {
       url = '/api/ops/havoc/build';
-      body = { arch: arch, format: 'Windows Exe' };
+      body = { arch: arch, format: havocBuildFormat(fmt) };
     }
     const res = await fetch(url, {
       method: 'POST',
@@ -1020,10 +1096,12 @@ async function opsRunMythicBuild(out, btn) {
         out.innerHTML = '';
         out.appendChild(document.createTextNode(
           'Apollo ' + output_type + ' built.\n'));
-        const a = document.createElement('a');
-        a.href = sj2.download_url;
+        const a = document.createElement('button');
+        a.type = 'button';
         a.textContent = '⬇ Download payload (' + uuid + ')';
         a.className = 'btn btn-primary';
+        a.addEventListener('click', () =>
+          authenticatedDownload(sj2.download_url, 'apollo-' + uuid + '.bin'));
         out.appendChild(a);
         break;
       }
@@ -1066,16 +1144,15 @@ function initOpsConsole() {
     if (e.target.checked) opsTimer = setInterval(opsRefresh, 15000);
   });
 
-  // Per-framework build forms share one row: Havoc needs neither format nor
-  // sleep; Mythic/Apollo needs its own output/debug/keying fields instead of
-  // arch/format/sleep (arch is always x64 Windows for Apollo here).
+  // Per-framework build forms share one row: only Mythic/Apollo hides the
+  // arch/format/sleep row; Havoc needs arch+format but no sleep.
   document.getElementById('build-fw').addEventListener('change', e => {
     const fw = e.target.value;
     const hav = fw === 'havoc';
     const slv = fw === 'sliver';
     const myt = fw === 'mythic';
     document.getElementById('build-fmt-wrap').style.display =
-      (hav || myt) ? 'none' : '';
+      myt ? 'none' : '';
     const sleep = document.getElementById('build-sleep');
     document.getElementById('build-sleep-wrap').style.display =
       (hav || slv || myt) ? 'none' : '';
@@ -1111,7 +1188,7 @@ async function initLabConfig() {
     cfgStatus('Reloaded from the portal.', '');
   });
   document.getElementById('config-env').addEventListener('click', () => {
-    window.location.href = '/api/config/env-file';
+    authenticatedDownload('/api/config/env-file', 'c2stack-lab.env');
   });
   document.getElementById('config-apply').addEventListener('click', cfgApply);
   document.getElementById('config-show').addEventListener('click', cfgShowRendered);
@@ -1292,7 +1369,7 @@ async function cfgSave() {
       cfgStatus('Rejected: ' + (data.detail || res.statusText), 'err');
       return;
     }
-    const n = Object.keys(data.applied || {}).length + (data.clear || []).length;
+    const n = Object.keys(data.applied || {}).length + (data.cleared || []).length;
     const restart = data.restart_required || [];
     cfgSnapshot = { ...cfgSnapshot, settings: data.settings };
     cfgRender();
@@ -1375,12 +1452,13 @@ async function opsStageFile() {
    down.
    -------------------------------------------------------------------------- */
 function opsProbeToTrace(p) {
+  const method = p.method || 'GET';
   const trace = [{
     step: 1,
     title: 'Request reaches the redirector',
-    node: 'Apache Listener :80',
-    detail: 'POST ' + (p.url || '') + ' with the supplied headers.',
-    status: 'shield_divert',
+    node: 'Apache Listener',
+    detail: method + ' ' + (p.url || '') + ' with the supplied headers.',
+    status: 'received',
   }];
 
   if (!p.ok) {

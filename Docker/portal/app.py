@@ -192,8 +192,6 @@ def __getattr__(name: str) -> Any:
         return _cfg("meridian_dns_domain")
     if name == "FRAMEWORK_PREFIXES":
         return _prefixes()
-    if name == "_ports()":
-        return _ports()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -1324,6 +1322,49 @@ def get_lab_config() -> dict[str, Any]:
     }
 
 
+def _braced_block(text: str, name: str) -> str:
+    """Return the contents of the first ``name { ... }`` block."""
+    match = re.search(rf"(?m)^[ \t]*{re.escape(name)}\s*\{{", text)
+    if not match:
+        return ""
+    start = text.find("{", match.start())
+    depth = 0
+    for idx in range(start, len(text)):
+        if text[idx] == "{":
+            depth += 1
+        elif text[idx] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start + 1:idx]
+    return ""
+
+
+def _strip_named_blocks(text: str, name: str) -> str:
+    """Remove every ``name { ... }`` block (balanced braces) from text."""
+    pattern = re.compile(rf"(?m)^[ \t]*{re.escape(name)}\s*\{{")
+    out: list[str] = []
+    pos = 0
+    while True:
+        match = pattern.search(text, pos)
+        if not match:
+            break
+        start = text.find("{", match.start())
+        depth = 0
+        end = len(text)
+        for idx in range(start, len(text)):
+            if text[idx] == "{":
+                depth += 1
+            elif text[idx] == "}":
+                depth -= 1
+                if depth == 0:
+                    end = idx + 1
+                    break
+        out.append(text[pos:match.start()])
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def _havoc_fields(text: str) -> dict[str, str]:
     """Values baked into a Havoc profile. Shared by discovery (live file) and
     the portal's own last render, so the two are comparable field by field."""
@@ -1331,17 +1372,34 @@ def _havoc_fields(text: str) -> dict[str, str]:
     host = re.search(r'Hosts\s*=\s*\[\s*"([^"]+)"', text)
     if host:
         out["victim_redirector_ip"] = host.group(1)
-    bind = re.search(r"PortBind\s*=\s*(\d+)", text)
-    if bind:
-        out["redirector_http_port"] = bind.group(1)
+    # PortConn is the host-facing redirector port; PortBind is the listener's
+    # in-container bind port (80). Prefer PortConn, fall back to PortBind for
+    # older rendered profiles.
+    port = (re.search(r"PortConn\s*=\s*(\d+)", text)
+            or re.search(r"PortBind\s*=\s*(\d+)", text))
+    if port:
+        out["redirector_http_port"] = port.group(1)
     uri = re.search(r'Uris\s*=\s*\[\s*"([^"]+)"', text)
     if uri:
         out["havoc_uri_prefix"] = uri.group(1).rstrip("/")
-    header = re.search(r'"([A-Za-z0-9-]+):\s*([^"]+)"', text)
-    if header and "cadre" not in text.split(header.group(0))[0][-40:]:
-        out["c2_header_name"] = header.group(1)
-        out["c2_header_value"] = header.group(2)
+    http_block = _braced_block(text, "Http")
+    if http_block:
+        # Scope header extraction to the listener's request Headers array;
+        # Response { Headers } belongs to server replies, not the gate.
+        request_part = _strip_named_blocks(http_block, "Response")
+        header = re.search(
+            r"Headers\s*=\s*\[\s*\"([A-Za-z0-9!#$%&'*+\-.^_`|~]+):\s*([^\"]+)\"",
+            request_part,
+        )
+        if header:
+            out["c2_header_name"] = header.group(1)
+            out["c2_header_value"] = header.group(2)
     return out
+
+
+def _unescape_apache_literal(value: str) -> str:
+    """Invert the backslash escaping applied by lagrender._escape_regex()."""
+    return re.sub(r"\\(.)", r"\1", value)
 
 
 def _vhost_fields(text: str) -> dict[str, str]:
@@ -1352,18 +1410,19 @@ def _vhost_fields(text: str) -> dict[str, str]:
     settings by position.
     """
     out: dict[str, str] = {}
-    conds = re.findall(r"RewriteCond %\{REQUEST_URI\} \^(/[^\s(]+)\(/\|",
-                       text)
+    conds = re.findall(r"RewriteCond %\{REQUEST_URI\} \^(.+?)\(/\|", text)
     order = ["mythic_uri_prefix", None, "sliver_uri_prefix",
              "havoc_uri_prefix", "adaptix_uri_prefix", "meridian_uri_prefix"]
     for cond, key in zip(conds, order):
         if key:
-            out[key] = cond
-    gate = re.search(r"RewriteCond %\{HTTP:([A-Za-z0-9-]+)\} \^(.+?)\$ \[NC\]",
-                     text)
+            out[key] = _unescape_apache_literal(cond)
+    gate = re.search(
+        r"RewriteCond %\{HTTP:([A-Za-z0-9!#$%&'*+\-.^_`|~]+)\} \^(.+?)\$ \[NC\]",
+        text,
+    )
     if gate:
         out["c2_header_name"] = gate.group(1)
-        out["c2_header_value"] = gate.group(2)
+        out["c2_header_value"] = _unescape_apache_literal(gate.group(2))
     return out
 
 
@@ -1579,8 +1638,17 @@ def ops_task(req: TaskRequest) -> dict[str, Any]:
             return {"ok": True, "backend": "meridian",
                     "result": cb.meridian_exec(req.session_id, req.command)}
         if req.backend == "mythic":
+            if req.callback_id is not None:
+                cid = req.callback_id
+            else:
+                try:
+                    cid = int(req.session_id)
+                except (TypeError, ValueError) as exc:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="invalid mythic callback id; expected numeric callback_id or session_id",
+                    ) from exc
             client = cb.MythicClient()
-            cid = req.callback_id if req.callback_id is not None else int(req.session_id)
             # `shell` is an ALIAS command: params is the RAW command line, not JSON.
             out = client.post("/api/v1.4/create_task_webhook",
                               {"input": {"command": "shell", "params": req.command,
@@ -1761,7 +1829,14 @@ def ops_results(backend: str, session_id: str | None = None) -> dict[str, Any]:
         if backend == "meridian":
             return {"ok": True, "results": cb.meridian_results(session_id)}
         if backend == "mythic":
-            return {"ok": True, "results": cb.mythic_task_output(int(session_id))}
+            try:
+                task_id = int(session_id)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="invalid mythic task id; expected numeric session_id",
+                ) from exc
+            return {"ok": True, "results": cb.mythic_task_output(task_id)}
         if backend == "adaptix":
             # command/raw only QUEUES the AxScript command; the
             # completed-task list carries the real output.
@@ -1806,7 +1881,7 @@ def ops_adaptix_listener(req: AdaptixListenerRequest) -> dict[str, Any]:
             req.uri or _prefix("adaptix"),
             req.c2_header or _cfg("c2_header_name"),
             req.c2_header_value or _cfg("c2_header_value"),
-            req.port or _cfg_int("redirector_http_port", 80))
+            req.port or int(os.environ.get("ADAPTIX_BACKEND_PORT", "80")))
         out = ac.create_listener(req.name, cfg)
         return {"ok": True, "listener": req.name, "response": out,
                 "listeners": ac.list_listeners()}

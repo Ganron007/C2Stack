@@ -22,8 +22,8 @@ jobs:
           python -m pip install -r Docker/portal/requirements-test.txt
       - name: Install Chromium for browser security tests
         run: python -m playwright install --with-deps chromium
-      - name: Run portal tests
-        run: python -m pytest -q Docker/portal
+      - name: Run portal and Meridian tests
+        run: python -m pytest -q Docker/portal Docker/meridian/tests
       - name: Check portal browser bundle syntax
         run: node --check Docker/portal/static/portal.js
       - name: Check portal rendering of hostile session metadata

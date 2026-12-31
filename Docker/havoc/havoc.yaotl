@@ -39,7 +39,7 @@ Listeners {
         ]
         HostBind     = "0.0.0.0"
         HostRotation = "round-robin"
-        PortBind     = __REDIRECTOR_HTTP_PORT__
+        PortBind     = 80
         PortConn     = __REDIRECTOR_HTTP_PORT__
         Secure       = false # TLS terminates at the redirector; keep off in the DMZ
         KillDate     = "2030-01-01 00:00:00"

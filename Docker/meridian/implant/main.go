@@ -67,6 +67,20 @@ func envFloat(key string, def float64) float64 {
 	return def
 }
 
+// envOrDefault returns the environment value when the variable is present,
+// including an explicitly empty value. Only an unset variable uses def.
+func envOrDefault(key, def string) string {
+	if v, ok := os.LookupEnv(key); ok {
+		return v
+	}
+	return def
+}
+
+func httpHeaderConfig() (string, string) {
+	return envOrDefault("MERIDIAN_HTTP_HEADER_NAME", "X-Request-ID"),
+		envOrDefault("MERIDIAN_HTTP_HEADER_VALUE", "cadre-c2")
+}
+
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	timeout := 15 * time.Second
@@ -75,14 +89,7 @@ func main() {
 	jitter := envFloat("MERIDIAN_JITTER", defaultJitter)
 
 	prefix := os.Getenv("MERIDIAN_URI_PREFIX")
-	headerName := os.Getenv("MERIDIAN_HTTP_HEADER_NAME")
-	if headerName == "" {
-		headerName = "X-Request-ID"
-	}
-	headerValue := os.Getenv("MERIDIAN_HTTP_HEADER_VALUE")
-	if headerValue == "" {
-		headerValue = "cadre-c2"
-	}
+	headerName, headerValue := httpHeaderConfig()
 	var transports []mtransport.Transport
 	for _, base := range envList("MERIDIAN_HTTP") {
 		transports = append(transports, mtransport.NewHTTP(base, envBool("MERIDIAN_INSECURE"), timeout, interval, jitter, prefix, headerName, headerValue))

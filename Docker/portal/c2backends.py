@@ -8,6 +8,8 @@ was unreachable, which made the UI lie about the lab's state.
 
 from __future__ import annotations
 
+import base64
+import ipaddress
 import json
 import os
 import socket
@@ -30,6 +32,38 @@ MERIDIAN_PORT = int(os.environ.get("MERIDIAN_BACKEND_PORT", "8080"))
 
 REDIRECTOR_HOST = os.environ.get("REDIRECTOR_HOST", "redirector")
 REDIRECTOR_PORT = int(os.environ.get("REDIRECTOR_HTTP_PORT", "80"))
+
+
+def _default_redirector_internal_port(host: str, published_port: int) -> int:
+    """Port the redirector listens on inside its container / loopback host.
+
+    The published ``REDIRECTOR_HTTP_PORT`` maps host:published -> container:80.
+    When the portal talks to the redirector service over Docker DNS, the
+    container-internal port is 80 regardless of the host port. A loopback host
+    (host-side portal or test) still uses the published port.
+    """
+    normalized = (host or "").strip().strip("[]").lower()
+    if normalized == "localhost":
+        return published_port
+    try:
+        if ipaddress.ip_address(normalized).is_loopback:
+            return published_port
+    except ValueError:
+        pass
+    return 80
+
+
+def _redirector_internal_port() -> int:
+    raw = os.environ.get("REDIRECTOR_INTERNAL_PORT", "").strip()
+    if raw:
+        try:
+            return int(raw)
+        except ValueError:
+            pass
+    return _default_redirector_internal_port(REDIRECTOR_HOST, REDIRECTOR_PORT)
+
+
+REDIRECTOR_INTERNAL_PORT = _redirector_internal_port()
 
 # Victim/target host the operator drives over SSH (user@host). No defaults:
 # a lab on other addressing must configure these explicitly.
@@ -245,18 +279,15 @@ def meridian_results(session_id: str | None = None) -> list[dict[str, Any]]:
         raise BackendError("meridian results: no JSON array")
     out = []
     for r in data if isinstance(data, list) else []:
-        stdout = r.get("stdout_b64") or ""
-        try:
-            import base64
-            decoded = base64.b64decode(stdout).decode("utf-8", "replace") if stdout else ""
-        except Exception:
-            decoded = ""
+        stdout = _decode_b64_text(r.get("stdout_b64"))
+        stderr = _decode_b64_text(r.get("stderr_b64"))
         out.append({
             "task_id": r.get("task_id", ""),
             "module": r.get("module", ""),
             "status": r.get("status", ""),
             "exit_code": r.get("exit_code"),
-            "stdout": decoded,
+            "stdout": stdout,
+            "stderr": stderr,
             "ts": r.get("ts"),
             # builtin/download file bytes (None for other modules). Surfaced
             # so retrieved files are actually reachable from the portal.
@@ -264,6 +295,15 @@ def meridian_results(session_id: str | None = None) -> list[dict[str, Any]]:
             "data_size": len(r.get("data_b64") or "") * 3 // 4,
         })
     return out
+
+
+def _decode_b64_text(value: str | None) -> str:
+    if not value:
+        return ""
+    try:
+        return base64.b64decode(value).decode("utf-8", "replace")
+    except Exception:
+        return ""
 
 
 # --------------------------------------------------------------------------
@@ -277,7 +317,10 @@ def probe_redirector(path: str, headers: dict[str, str] | None = None,
     Decoy detection is by content, not by a hardcoded size: the decoy page is
     ~406 bytes and contains 'CloudEdge'. A backend 404 is 0 or 14 bytes.
     """
-    url = f"http://{REDIRECTOR_HOST}:{REDIRECTOR_PORT}{path if path.startswith('/') else '/' + path}"
+    url = (
+        f"http://{REDIRECTOR_HOST}:{REDIRECTOR_INTERNAL_PORT}"
+        f"{path if path.startswith('/') else '/' + path}"
+    )
     req = urllib.request.Request(url, headers=headers or {}, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:

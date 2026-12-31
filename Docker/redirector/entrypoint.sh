@@ -26,7 +26,7 @@ RENDERED="/render/redirector/c2stack.conf"
 # for a header no request ever carries, which silently made the route match
 # NOTHING (every Sliver request fell through to the decoy) while looking
 # correctly configured. Every REQUEST_URI starts with /, so this is true.
-if [ "${SLIVER_HEADER_GATE:-on}" = "off" ]; then
+if [ "${SLIVER_HEADER_GATE:-off}" = "off" ]; then
   SLIVER_HEADER_GATE='%{REQUEST_URI} ^/'
 else
   SLIVER_HEADER_GATE='%{HTTP:'"${C2_HEADER_NAME}"'} ^'"${C2_HEADER_VALUE}"'$ [NC]'

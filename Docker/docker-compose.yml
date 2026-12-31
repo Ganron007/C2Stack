@@ -74,7 +74,7 @@ services:
       MYTHIC_HTTPX_BACKEND_PORT: ${MYTHIC_HTTPX_BACKEND_PORT:-82}
       # Sliver's HTTP implant sends no custom headers, so its route is matched on
       # the high-entropy session path alone ("off") or gated like the others.
-      SLIVER_HEADER_GATE: ${SLIVER_HEADER_GATE:-on}
+      SLIVER_HEADER_GATE: ${SLIVER_HEADER_GATE:-off}
       SLIVER_BACKEND_HOST: ${SLIVER_BACKEND_HOST:-sliver}
       SLIVER_BACKEND_PORT: ${SLIVER_BACKEND_PORT:-80}
       HAVOC_BACKEND_HOST: ${HAVOC_BACKEND_HOST:-havoc}
