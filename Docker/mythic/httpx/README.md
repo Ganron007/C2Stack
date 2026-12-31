@@ -19,9 +19,16 @@ webserver's `main.go` unmarshals this into `map[string]AgentVariations`; a bare
 object makes it log `Failed to unmarshal config bytes` and `os.Exit(1)`, so the
 listener never binds and the redirector returns 502.
 
-That is why the committed `agent_configs.json` wraps `agent_variation.json`:
-the compose service bind-mounts it into the container so routes exist from first
-boot, and the build merges the uploaded variation into the same file at runtime.
+That is why the committed `agent_config.json` wraps `agent_variation.json`:
+the compose service bind-mounts `Docker/mythic/httpx/agent_config.json` as
+`/Mythic/httpx/c2_code/agent_configs.json` so routes exist from first boot, and
+the build merges the uploaded variation into the same file at runtime.
+
+> **C2Stack static-seed caveat:** `agent_config.json` and `agent_variation.json` embed
+> `X-Request-ID: cadre-c2` and `/media/uploads/...` paths statically. Rotating
+> `C2_HEADER_NAME`/`C2_HEADER_VALUE` or `mythic_httpx_uri_prefix` in Lab Config
+> requires editing these JSON files to match (they are not templated/rendered by
+> the portal).
 
 ## Values that matter here
 

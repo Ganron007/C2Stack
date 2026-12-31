@@ -38,10 +38,12 @@
 ---
 
 > **C2Stack note:** This tree is vendored from upstream Meridian for the C2Stack lab.
-> Relative links below (such as `docs/protocol.md`, `docs/ARCHITECTURE.md`,
-> `docs/OPSEC.md`, `docs/MODULES.md`, `CONTRIBUTING.md`, and `LICENSE`) refer to the
-> upstream repository layout and are not present in this vendored copy. `README.md`
-> and `SECURITY.md` are preserved for attribution; see root `THIRD_PARTY_NOTICES.md`.
+> Upstream relative links, badges, and CI references (such as `docs/protocol.md`,
+> `docs/ARCHITECTURE.md`, `docs/OPSEC.md`, `docs/MODULES.md`, `CONTRIBUTING.md`,
+> `LICENSE`, and `.github/workflows/ci.yml`) refer to the upstream repository layout
+> and are not present in this vendored copy. `README.md` and `SECURITY.md` are preserved
+> for attribution; see root `THIRD_PARTY_NOTICES.md` and the repo CI workflow for
+> C2Stack's own checks.
 
 ---
 
@@ -202,10 +204,10 @@ meridian> results
 
 | Document | Description |
 |----------|-------------|
-| [Protocol Spec](docs/protocol.md) | Wire protocol v1: framing, crypto, transports |
-| [Architecture](docs/ARCHITECTURE.md) | Server/implant layout, beacon flow |
-| [OPSEC Guide](docs/OPSEC.md) | Operational security tradeoffs |
-| [Modules](docs/MODULES.md) | Writing custom server-side modules |
+| `docs/protocol.md` (upstream only) | Wire protocol v1: framing, crypto, transports |
+| `docs/ARCHITECTURE.md` (upstream only) | Server/implant layout, beacon flow |
+| `docs/OPSEC.md` (upstream only) | Operational security tradeoffs |
+| `docs/MODULES.md` (upstream only) | Writing custom server-side modules |
 | [Security](SECURITY.md) | Threat model, key handling |
 
 ---
@@ -234,13 +236,13 @@ CI runs on every push (see `.github/workflows/ci.yml`).
 3. Commit with clear messages
 4. Open a PR
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
+See `CONTRIBUTING.md` in the upstream Meridian repository for details.
 
 ---
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — upstream Meridian LICENSE text is not vendored in this copy; see the upstream repository and root `THIRD_PARTY_NOTICES.md`.
 
 **Keep it legal.** Authorization first. This tool is for educational and authorized testing purposes only.
 

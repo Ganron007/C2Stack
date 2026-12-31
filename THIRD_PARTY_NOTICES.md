@@ -21,8 +21,16 @@ Per GPL §5(a), modified conveyed source must carry a prominent notice.
   metadata, and the Qt `client/Modules` subtree were removed to keep the
   tree lean. The teamserver binary is built by our Dockerfile from the
   vendored source (`make dev-ts-compile`).
-- **Adaptix** (`Docker/adaptix/src/`, Aug 2026): vendored **unmodified**
-  (only `.git` metadata removed).
+- **Adaptix** (`Docker/adaptix/src/`, Aug 2026; test added Dec 2026): upstream
+  production source is vendored **unmodified** (only `.git` metadata removed).
+  C2Stack adds
+  `Docker/adaptix/src/AdaptixServer/core/connector/tc_axscript_test.go`, a
+  Go unit test covering the existing `TcAxScriptLoad`/`TcAxScriptUnload`
+  connector validation paths; no vendored production `.go` files were changed.
+- **Meridian** (`Docker/meridian/`, MIT): Python server and Go implant
+  (`parallax`) are vendored in-tree with C2Stack lab hardening and packaging
+  changes (review-driven fixes, DNS chunk handling, container entrypoint and
+  Dockerfile); upstream `README.md` and `SECURITY.md` are preserved.
 
 ## Notes on GPL obligations
 

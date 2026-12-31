@@ -159,5 +159,9 @@ identities do not provide TLS for Mythic's REST API.
 - `MYTHIC_UI_PORT` — host port for the REST API (default 7443).
 - `MYTHIC_BACKEND_HOST=mythic_http` — redirector proxies `/cdn/media/stream`
   to the http C2 profile container (not the server).
+- `MYTHIC_HTTPX_URI_PREFIX=/media/uploads` — redirector route for `mythic_httpx`
+  (listener `:82`); Lab Config setting `mythic_httpx_uri_prefix`. The static
+  `Docker/mythic/httpx/agent_config.json` seed must match this and the configured
+  C2 header.
 - Admin username defaults to `mythic_admin`; bootstrap generates its password
   as `MYTHIC_ADMIN_PASSWORD` in the ignored `.env`.

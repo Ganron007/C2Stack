@@ -8,6 +8,13 @@ integrated **Flight Control** portal, with your existing **Kali VM** as the oper
 workstation (or the optional containerized Kali overlay). This collapses the old
 two-VM / two-network design into containers while keeping the core workflow intact.
 
+Current release: **C2Stack v3.2.0** (`APP_VERSION`). The Compose stack defines
+**12 containers without Kali** (5 default: redirector, meridian, sliver, havoc, portal;
+6 `mythic` profile services: server, postgres, rabbitmq, apollo, http, httpx; 1 `adaptix`
+service) and **13 with the optional Kali overlay**. The redirector template defines
+**6 routes** for the 5 frameworks: Mythic `http`, Mythic `httpx`, Sliver, Havoc, Adaptix,
+and Meridian.
+
 The operator workflow and C2 workflow are unchanged — only the infrastructure changed
 from VMs to containers.
 
@@ -118,14 +125,14 @@ workstation; the redirector and the five C2 frameworks run as containers.
 
 ```
 C2Stack/Docker/
-├── docker-compose.yml        # redirector + meridian + sliver + havoc (+ mythic/adaptix profiles)
+├── docker-compose.yml        # redirector + meridian + sliver + havoc + portal (+ mythic/adaptix profiles)
 ├── .env.example              # copy to .env and adjust
 ├── docker-bootstrap.ps1      # Windows host bootstrap (Docker Desktop)
 ├── docker-bootstrap.sh       # Linux/macOS host bootstrap
 ├── redirector/
 │   ├── Dockerfile
 │   ├── apache/
-│   │   ├── c2stack.conf.template   # header-based routing, env-driven
+│   │   ├── c2stack.conf.template   # header-based routing, env-driven, 6 routes
 │   │   └── decoy.html              # CloudEdge CDN decoy page
 │   └── entrypoint.sh
 ├── meridian/                 # zero-dep Go implant + async Python C2 daemon
@@ -133,7 +140,7 @@ C2Stack/Docker/
 │   ├── entrypoint.sh         # starts HTTP (:8080) & DNS (:5353) listeners
 │   ├── meridian/             # python server package
 │   └── implant/              # parallax Go implant source (stdlib only)
-├── sliver/                   # vendored v1.7.7 release binaries (SHA256-pinned) + Dockerfile
+├── sliver/                   # v1.7.7 release binaries (SHA-256 pinned at build; optional local cache) + Dockerfile
 │   └── bootstrap.sh          # daemon + operator config + HTTP listener (auto at start;
 │                             # writes its own boot.rc: --lhost must be the explicit
 │                             # container IPv4, 0.0.0.0 binds [::]-only and refuses IPv4)
@@ -142,9 +149,10 @@ C2Stack/Docker/
 │   │                          #   URI prefix and C2 header are placeholders
 │   └── entrypoint.sh         # renders the template into the data volume at start
 ├── adaptix/                  # vendored Adaptix source (GPL-3.0) + Dockerfile (built in-repo)
-├── mythic/                   # (optional) config + apollo sibling container wiring
+├── mythic/                   # (optional) Mythic profile config + Apollo/HTTP/httpx containers
 │   ├── apollo/rabbitmq_config.template.json   # non-secret payload self-registration template
-│   └── apollo/rabbitmq_config.generated.json # ignored runtime config rendered by bootstrap
+│   ├── apollo/rabbitmq_config.generated.json # ignored runtime config rendered by bootstrap
+│   └── httpx/agent_config.json               # static httpx seed listener config (:82)
 └── portal/                   # Flight Control dashboard (:8000) + tests
     ├── labconfig.py          # UI-editable lab settings store (override > env > default)
     └── test_labconfig.py     # validation/persistence rules for those settings
@@ -153,25 +161,34 @@ C2Stack/Docker/
 ### Configuring the lab (no hardcoded addresses)
 
 Every IP, port, prefix and header resolves through
-`Docker/portal/labconfig.py` in the order **UI override → `Docker/.env` →
-discovered live value → documented default**. Nothing is baked into the code.
+`Docker/portal/labconfig.py` in the order **UI override → deliberately-set env
+(value differing from schema default) → discovered live value → env/default →
+documented default**. No lab addresses are hardcoded in first-party code (the
+static httpx seed noted below is the exception).
 
 - **Portal scope** (`victim_redirector_ip`, `victim_ssh_target`) applies
-  instantly and covers everything the portal generates: stagers for all five
-  frameworks, Havoc/Adaptix listener callback addresses, Mythic `callback_host`,
-  and the Sliver generate URL.
-- **Stack scope** (header name/value, prefixes, control ports, DNS domain) is
-  written by the portal into a shared `lab_render` volume as the real files
-  the consumers read: the Apache vhost, the Meridian listener config, and the
-  Havoc profile. The flow is **edit → Save → "Render config for the stack" →
-  restart the named containers**. The portal is the only writer (consumers
-  mount the volume read-only); each consumer prefers the rendered file and
-  falls back to its own environment rendering when absent, so a plain
-  `docker compose up` is unaffected.
+  instantly to stagers for all five frameworks, Havoc/Adaptix listener callback
+  addresses, Mythic `callback_host`, and the Sliver generate URL. One caveat:
+  `victim_redirector_ip` is also baked into `havoc.yaotl` `Hosts`, so after
+  changing it press **Render config for the stack** and restart `havoc` before
+  new Havoc Demon builds.
+- **Stack scope** (header name/value, prefixes including `mythic_httpx_uri_prefix`,
+  control ports, `meridian_dns_port`, DNS domain) is written by the portal into
+  a shared `lab_render` volume as the real files the consumers read: the Apache
+  vhost, the Meridian listener config, and the Havoc profile. The flow is
+  **edit → Save → "Render config for the stack" → restart the named containers**.
+  The portal is the only writer (consumers mount the volume read-only); each
+  consumer prefers the rendered file and falls back to its own environment
+  rendering when absent, so a plain `docker compose up` is unaffected. The
+  static `Docker/mythic/httpx/agent_config.json` seed is not templated: header
+  or `mythic_httpx_uri_prefix` rotations require editing that JSON to match.
+- **Sliver route gate:** `SLIVER_HEADER_GATE` defaults to `off` (path-only)
+  because vanilla Sliver HTTP implants send no custom header; set `on` only for
+  a header-aware Sliver implant.
 
 | Where | What it configures |
 |---|---|
-| Portal → **⚙️ Lab Config** | All 15 settings, live, with validation + provenance badges |
+| Portal → **⚙️ Lab Config** | All 17 settings, live, with validation + provenance badges |
 | `POST /api/config/apply` | Render the vhost + Meridian config + Havoc profile into `lab_render` |
 | `GET /api/config/rendered` | The actual file contents the consumers will read |
 | `GET /api/config/env-file` | `Docker/.env` lines (optional alternative: file-only setup) |
@@ -192,9 +209,38 @@ Two subtleties worth knowing:
   not-yet-recreated containers and stamp it straight back in.
 
 Unknown keys, non-numeric ports, prefixes without a leading `/`, and a
-`host:port` in the victim IP are all rejected with a reason — a silently
+`host:port` in the victim IP are all rejected with a reason - a silently
 ignored typo would leave an operator believing they had re-pointed their
 implants.
+
+### Portal API, Auth & Downloads (v3.2.0)
+
+- **Single API policy:** `authenticate_api_requests` protects every `/api` and
+  `/api/*` route. When `C2STACK_API_KEY` (or fallback `PORTAL_API_KEY`) is set,
+  callers must send `X-API-Key` or `Authorization: Bearer <key>`; keyless
+  access is limited to loopback only when no key is configured. `GET /api/status`
+  exposes `"version": "3.2.0"` (`APP_VERSION`).
+- **Authenticated browser downloads:** Lab Config `.env` export
+  (`GET /api/config/env-file`) and Mythic payload downloads
+  (`GET /api/ops/mythic/payload/{uuid}`) use the portal's wrapped `fetch()` ->
+  `Blob` -> temporary object-URL link so the `X-API-Key` header is attached;
+  direct browser navigation to those authenticated URLs returns 401 in
+  bootstrapped stacks.
+- **Tasking contract:** `POST /api/ops/task` keeps the existing
+  `command`/`result` shape and adds top-level `task_id` for Meridian and Sliver
+  (`async` boolean for Sliver). Mythic accepts optional `task_command` (default
+  `"shell"`) and `params` (string passed through; non-string JSON-encoded).
+  `GET /api/ops/adaptix/results?agent_id=...&task_id=...` filters exact
+  `a_task_id` matches and fetches `max(limit, 100)` tasks internally when
+  filtering.
+- **Fleet queries:** `GET /api/ops/sessions` probes all five backends
+  concurrently (`ThreadPoolExecutor(max_workers=5)`) with a bounded per-backend
+  wait (`OPS_SESSION_BACKEND_TIMEOUT`, default 12s), returning `count`,
+  `sessions`, and per-backend `backends` status. `GET /api/sessions` is a
+  backward-compatible alias returning the same keys plus `note`.
+- **Portal Docker Socket Trust Boundary:** the portal also mounts
+  `/var/run/docker.sock:ro` and uses `docker exec` for headless C2 management;
+  see the security note below and in `README.md`.
 
 ### Networks
 
@@ -238,18 +284,19 @@ changing them. Restore the credentials matching that installation in `.env`
 before proceeding. Preserve the volume and follow Mythic's credential-rotation
 procedure before changing persisted credentials.
 
-### Verified state (Oct 2026 — full cold boot)
+### Verified state (Oct 2026 — historical cold-boot snapshot)
 
-Historical cold-boot verification from 2026-10-02 (all 11 containers had
-been SIGKILLed, exit 137). Brought up with
+Historical cold-boot verification from 2026-10-02 (11 containers at the time;
+the current Compose stack has **12 containers without Kali / 13 with the Kali
+overlay**). Brought up with
 `docker compose --env-file .env --profile mythic --profile adaptix up -d`
 (equivalently `.\docker-bootstrap.ps1 -All -NoBuild`); no rebuild needed, all
 images and the named volumes were intact. Re-verified after boot:
 
 | Check | Result |
 |---|---|
-| 11 containers | all `running`, `mythic_server` `healthy` |
-| Redirector matrix (4 C2 routes, header vs. no-header) | identical to baseline: with-header → backend 404 (meridian 14 B, sliver/havoc/mythic 0 B), no-header → Apache decoy 404 (311 B) |
+| 11 containers (historical; current stack is 12 without Kali / 13 with Kali) | all `running`, `mythic_server` `healthy` |
+| Redirector matrix (4 routes tested in that historical snapshot; current template has 6 routes incl. `mythic_httpx`) | identical to baseline: with-header → backend 404 (meridian 14 B, sliver/havoc/mythic 0 B), no-header → Apache decoy 404 (311 B) |
 | Sliver | daemon up, `:80` bound (`0050`), `cadre` operator config present |
 | Havoc | profile parsed, `Started "c2stack - http" listener: http://0.0.0.0:80`, `payloads/Demon/src` + `*.bin` present, compilers resolved |
 | Adaptix | `The AdaptixC2 server is ready`, extenders + toolchain present |
@@ -260,7 +307,8 @@ images and the named volumes were intact. Re-verified after boot:
 > Note: `restart: unless-stopped` does **not** survive a host shutdown — after a
 > reboot, bring the stack up again with the command above.
 
-- **Redirector** — vhost-level header+prefix routing to all 5 backends (no longer
+- **Redirector** - vhost-level header+prefix routing to all 5 backends across
+  **6 routes** (Mythic http, Mythic httpx, Sliver, Havoc, Adaptix, Meridian; no longer
   `<Location>`-based); matrix tested: correct `X-Request-ID` proxies, missing/wrong
   header falls through to the decoy page (404). Distinguishable live probes:
   with-header requests return empty-404 from the backend listener; no-header
@@ -353,12 +401,13 @@ the rest are created from the operator consoles:
 | Variable | Default | Used for |
 |---|---|---|
 | `VICTIM_REDIRECTOR_IP` | `192.168.100.1` | Victim-facing redirector IP used by portal stagers, payload callbacks and the rendered Havoc profile. **Portal scope** for stagers, but it also bakes into `havoc.yaotl` `Hosts`: after changing it, press **Render config for the stack** and restart `havoc` for new Havoc Demon builds |
-| `REDIRECTOR_HTTP_PORT` | `80` | Published redirector port |
+| `REDIRECTOR_HTTP_PORT` | `80` | Host-published callback port. Internal backend listeners stay on container `:80` (Havoc `PortBind=80`, Adaptix `port_bind=80`; Apache proxies to internal `:80`); Havoc `PortConn`/Demon callbacks use this external port, and the portal's internal probe targets container `:80` (or the published port for a loopback `REDIRECTOR_HOST`) |
 | `C2_HEADER_NAME` / `C2_HEADER_VALUE` | `X-Request-ID` / `cadre-c2` | Redirector gate header (+ Meridian backend gate) |
 | `MERIDIAN_REQUIRE_HEADER_NAME/VALUE` | (same as C2 header) | Meridian backend header gate (unset = disabled) |
-| `SLIVER_HEADER_GATE` | `off` | `off` = path-only match (required: Sliver sends no headers) |
-| `MERIDIAN_DNS_DOMAIN` / `MERIDIAN_DNS_PORT` | `c2.lab.local` / `15353` | DNS listener domain + host UDP port |
-| `*_URI_PREFIX` | (per-framework paths) | Redirector route prefixes; must match agent configs exactly |
+| `SLIVER_HEADER_GATE` | `off` | `off` = path-only match (required: Sliver sends no headers); `on` is opt-in only for header-aware implants |
+| `MERIDIAN_DNS_DOMAIN` / `MERIDIAN_DNS_PORT` | `c2.lab.local` / `15353` | DNS listener domain + host UDP port (container listener `5353/udp`); both editable as `meridian_dns_domain` / `meridian_dns_port` in Lab Config |
+| `MYTHIC_HTTPX_URI_PREFIX` | `/media/uploads` | Redirector route for the second Mythic httpx profile (`mythic_httpx`, listener `:82`); editable as `mythic_httpx_uri_prefix`; static seed JSON must match |
+| `*_URI_PREFIX` | (per-framework paths) | Redirector route prefixes; must match agent configs exactly (6 routes total) |
 
 Every row above is also exposed in the portal's **⚙️ Lab Config** tab. Rows
 marked portal scope apply on save; the rest are stack scope (read by the other

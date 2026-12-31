@@ -42,7 +42,7 @@ Verified live (2026-10-04): a stdlib proxy that 407-challenges with
 correctly-ordered `WebClient` (PowerShell, same .NET stack) completes
 407 → retry → forward on the first re-request, proving the mechanism. With
 the patched agent source, payloads route through the authenticating proxy
-end-to-end — see matrix §1.5.
+end-to-end — verified live 2026-10-04.
 
 ## The bug (upstream, unpatched as of v0.0.1.19)
 

@@ -79,10 +79,10 @@ Nothing is hardcoded to one lab. Open the portal at `http://localhost:8000`
 
 | Setting | Why |
 |---|---|
-| **Victim-facing C2 / redirector IP** | The address implants call back to. Everything else derives from it: Havoc `Hosts`, Sliver `c2_url`, Adaptix `callback_address`, Mythic `callback_host`, and every generated stager. Set it to this host **as seen from the victim network**. |
-| **C2 header name / value** | The redirector returns the decoy to anything missing it, so these must match across the redirector, all five framework listeners, and the stagers. |
-| **Per-framework URI prefixes** | The redirector route each framework is proxied on. |
-| **Ports** | Redirector HTTP, Sliver/Havoc/Adaptix control, Mythic REST. |
+| **Victim-facing C2 / redirector IP** | The address implants call back to. Everything else derives from it: Havoc `Hosts`, Sliver `c2_url`, Adaptix `callback_address`, Mythic `callback_host`, and every generated stager. Set it to this host **as seen from the victim network**. Changing it also requires pressing **Render config for the stack** and restarting `havoc` for new Havoc Demon builds (`havoc.yaotl` `Hosts`). |
+| **C2 header name / value** | The redirector returns the decoy to anything missing it, so these must match across the redirector, all five framework listeners, and the stagers. Meridian's rendered HTTP listener receives the same gate; the static `mythic/httpx` seed JSON is not templated and must be edited to match rotations. |
+| **Per-framework URI prefixes** | The redirector routes each framework is proxied on, including the separate `mythic_httpx_uri_prefix` route (6 routes total, 5 frameworks). |
+| **Ports** | Redirector HTTP, Sliver/Havoc/Adaptix control, Mythic REST, and Meridian DNS UDP (`meridian_dns_port`). |
 | **Meridian DNS domain** | The DNS TXT C2 zone. |
 | **Victim SSH target** | `user@host` for the `/api/ops/victim` helper. |
 
@@ -95,6 +95,14 @@ shared volume — then restart the named containers:
 cd C2Stack\Docker
 docker compose --env-file .env up -d --force-recreate redirector meridian havoc
 ```
+
+`VICTIM_REDIRECTOR_IP` is portal-scope for stagers and teamserver API defaults,
+but Havoc bakes `Hosts` into `havoc.yaotl`, so render + restart `havoc` before
+new Demon builds; `SLIVER_HEADER_GATE` defaults to `off` (path-only) because
+vanilla Sliver HTTP implants send no custom header. Non-default
+`REDIRECTOR_HTTP_PORT` changes only the host-published/callback port: Apache,
+Havoc (`PortBind=80`), Adaptix (`port_bind=80`), and the portal's internal
+probe stay on container port `80`.
 
 You can also configure everything up front by editing `Docker/.env` directly —
 the portal reads it as its fallback, so the UI is an override, not a
@@ -113,7 +121,9 @@ matching `.env` lines.
 | **`havoc`** | Havoc teamserver (C++ Demon evasion payload) | 80 | 40056 (Qt GUI) | HTTP / HTTPS / SMB |
 | **`sliver`** | Sliver teamserver (Go implant + extensions) | 80 | 31337 (CLI / RPC) | mTLS / WireGuard / HTTP / DNS |
 | **`adaptix`** | Adaptix teamserver (Multiplayer Go + Qt GUI) | 80 | 4321 (Qt GUI) | HTTP/S / DNS / SMB / TCP Gopher |
-| **`mythic`** | Mythic core: server + postgres + rabbitmq | 80 | 7443 (REST API) | HTTP C2 profile via sibling container |
+| **`mythic`** | Mythic profile: server + postgres + rabbitmq + Apollo + http + httpx (6 services) | 80 / 82 | 7443 (REST API) | HTTP C2 profiles via sibling containers |
+
+Current Compose layout: **12 containers without Kali** (5 default + 6 `mythic` profile + 1 `adaptix` profile) and **13 with the Kali overlay**; the redirector template defines **6 routes** for the 5 frameworks (Mythic `http` + `httpx`, Sliver, Havoc, Adaptix, Meridian).
 
 ---
 
@@ -124,11 +134,11 @@ matching `.env` lines.
 </p>
 
 C2Stack ships with an integrated web management and educational portal:
-- **Container Stack Controller**: Real-time health monitoring and 1-click lifecycle controls (start, stop, restart, logs) for all 6 containers via Docker socket integration.
+- **Container Stack Controller**: Real-time health monitoring and 1-click lifecycle controls (start, stop, restart, logs) for all six monitored services (redirector, Meridian, Sliver, Havoc, Adaptix, Mythic) via Docker socket integration.
 - **Live Redirector Visualizer**: Interactive packet flow tracing showing how a matching configured header and URI prefix route a request to a framework service, while a request without the configured header receives the **CloudEdge CDN Decoy Page**. The header is a routing gate, not operator authentication.
 - **Meridian DNS Covert Channel Dissector**: Educational waterfall showing Base32 chunking (RFC 1035 labels), sequence tracking, and wire encryption over UDP 5353.
 - **Cross-Framework Payload Studio**: One-click copy for PowerShell stagers, bash commands, and binary compilations across all 5 frameworks with detection metadata (Sysmon Event IDs, Sigma signatures).
-- **Active Fleet Radar**: Unified live session table aggregating active beacons across Meridian, Sliver, Havoc, Adaptix, and Mythic.
+- **Active Fleet Radar**: Unified live session table aggregating active beacons across Meridian, Sliver, Havoc, Adaptix, and Mythic. Portal API details (authenticated downloads, task correlation, parallel sessions, alias endpoint, Docker socket trust boundary) are documented in [Doc/Docker.md](Doc/Docker.md).
 
 ### Portal Docker Socket Trust Boundary
 
