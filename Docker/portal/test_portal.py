@@ -207,6 +207,7 @@ def test_havoc_fields_parse():
 def test_vhost_fields_parse_positionally():
     fields = _vhost_fields(VHOST_SAMPLE)
     assert fields["mythic_uri_prefix"] == "/cdn/media/stream"
+    assert fields["mythic_httpx_uri_prefix"] == "/media/uploads"
     assert fields["sliver_uri_prefix"] == "/s-prefix"
     assert fields["havoc_uri_prefix"] == "/h-prefix"
     assert fields["adaptix_uri_prefix"] == "/a-prefix"

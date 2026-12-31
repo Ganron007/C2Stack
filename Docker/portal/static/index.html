@@ -499,10 +499,11 @@
         <div class="card config-card">
           <div class="config-note">
             <strong>Portal-scope</strong> values apply immediately. <strong>Stack-scope</strong>
-            values are read by the other containers when they boot, so after
-            changing them copy the generated <code>.env</code> block into
-            <code>Docker/.env</code> and run
-            <code>docker compose --env-file .env up -d --force-recreate</code>.
+            values are rendered into the shared <code>lab_render</code> volume, then
+            applied by restarting the named containers: <strong>Save → Render config for the
+            stack → Restart</strong>. Host-published port changes require a Compose recreate,
+            not a container restart. The <code>Docker/.env</code> path below remains an optional
+            file-only alternative.
           </div>
           <div id="config-fields" class="config-fields">
             <p class="empty-row">Loading configuration…</p>
@@ -528,6 +529,37 @@
             <code>docker compose up</code> is unaffected. After rendering,
             restart the target container(s) for the change to take effect.</p>
           <pre class="ops-output" id="config-rendered-out" style="display:none"></pre>
+        </div>
+
+        <div class="card config-card">
+          <div class="config-drift-head">
+            <div>
+              <h3>🔍 Stack Config Drift</h3>
+              <p class="pane-sub">Read-only comparison of current Lab Config, the last files
+                written to <code>lab_render</code>, and what the live containers actually loaded.
+                Checking drift never mutates the stack.</p>
+            </div>
+            <button class="btn btn-outline" id="config-drift-refresh">↻ Check drift</button>
+          </div>
+          <div class="hint-inline" id="config-drift-summary">Not checked yet.</div>
+          <div id="config-drift-targets" class="drift-grid"></div>
+          <div id="config-drift-compose"></div>
+          <div id="config-drift-seed"></div>
+          <div class="config-actions">
+            <button class="btn btn-outline-danger" id="config-restart" disabled>↻ Restart rendered containers…</button>
+            <span class="hint-inline" id="config-restart-status"></span>
+          </div>
+          <div id="config-restart-modal" class="drift-confirm" hidden>
+            <strong>Confirm restart of rendered consumers</strong>
+            <p class="pane-sub">Restarting a live C2 backend interrupts active sessions and
+              listeners. Only the selected rendered consumers will be restarted; host-port
+              changes still require a Compose recreate.</p>
+            <ul id="config-restart-list" class="drift-confirm-list"></ul>
+            <div class="config-actions">
+              <button class="btn btn-outline" id="config-restart-cancel">Cancel</button>
+              <button class="btn btn-outline-danger" id="config-restart-confirm">Confirm restart</button>
+            </div>
+          </div>
         </div>
 
         <div class="card config-card">

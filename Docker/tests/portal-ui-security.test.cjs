@@ -291,6 +291,91 @@ context.fetch = window.fetch;
   assert.ok(victimIpStatus.includes('restart havoc'), victimIpStatus);
   assert.ok(elements.get('config-status').className.includes('warn'));
 
+  // NEWDES-02 + FEAT-03: drift rendering escapes backend strings, the restart
+  // modal is explicit, cancel sends nothing, and confirm posts only targets.
+  const driftHostile = '<img src=x onerror=alert(1)>"';
+  const driftPayload = {
+    ok: true,
+    targets: {
+      redirector: {
+        state: 'restart_required',
+        reason: driftHostile,
+        changed_fields: [driftHostile],
+      },
+      meridian: { state: 'render_required', reason: 'render stale', changed_fields: [] },
+      havoc: { state: 'in_sync', reason: 'ok', changed_fields: [] },
+    },
+    summary: { restart_required: 1, render_required: 1, in_sync: 1 },
+    restart_required_targets: ['redirector'],
+    render_required_targets: ['meridian'],
+    compose: {
+      settings: {
+        meridian_dns_port: {
+          label: driftHostile, value: 15400, live: 15353,
+          state: 'recreate_required', reason: driftHostile,
+        },
+      },
+      recreate_required: ['meridian_dns_port'],
+    },
+    static_seed: {
+      state: 'manual_sync_required', reason: driftHostile,
+      changed_fields: [driftHostile],
+    },
+  };
+  const driftRequests = [];
+  const restartBodies = [];
+  fetchHandler = async (input, init) => {
+    const url = String(input);
+    driftRequests.push(url);
+    if (url.endsWith('/api/config/drift')) {
+      return { ok: true, status: 200, json: async () => driftPayload };
+    }
+    if (url.endsWith('/api/config/restart')) {
+      restartBodies.push(JSON.parse(init.body));
+      return { ok: true, status: 200, json: async () => ({
+        ok: true, restarted: ['redirector'], failed: [],
+        results: [{ target: 'redirector', ok: true }],
+      }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+
+  await context.cfgLoadDrift();
+  const driftTargetHtml = elements.get('config-drift-targets').innerHTML;
+  assert.ok(driftTargetHtml.includes('&lt;img src=x onerror=alert(1)&gt;'));
+  assert.ok(!/<img\b/i.test(driftTargetHtml));
+  const driftComposeHtml = elements.get('config-drift-compose').innerHTML;
+  assert.ok(driftComposeHtml.includes('Recreate Required'));
+  assert.ok(driftComposeHtml.includes('&lt;img src=x onerror=alert(1)&gt;'));
+  assert.ok(!/<img\b/i.test(driftComposeHtml));
+  assert.equal(elements.get('config-restart').disabled, false);
+
+  context.cfgRequestRestart();
+  const modal = elements.get('config-restart-modal');
+  assert.equal(modal.hidden, false);
+  assert.ok(elements.get('config-restart-list').innerHTML.includes('redirector'));
+  context.cfgCancelRestart();
+  assert.equal(modal.hidden, true);
+  assert.equal(restartBodies.length, 0);
+
+  context.cfgRequestRestart();
+  await context.cfgConfirmRestart();
+  assert.equal(restartBodies.length, 1);
+  assert.equal(restartBodies[0].confirm, true);
+  assert.deepEqual(restartBodies[0].targets, ['redirector']);
+  assert.equal(modal.hidden, true);
+  assert.ok(elements.get('config-restart-status').textContent.includes('Restarted: redirector'));
+
+  // A render-required-only report must not enable restart.
+  driftPayload.restart_required_targets = [];
+  driftPayload.render_required_targets = ['redirector', 'meridian'];
+  driftPayload.targets.redirector.state = 'render_required';
+  fetchHandler = async (input) => ({
+    ok: true, status: 200, json: async () => driftPayload,
+  });
+  await context.cfgLoadDrift();
+  assert.equal(elements.get('config-restart').disabled, true);
+
   console.log('portal security, escaping and UI contract checks passed');
 })().catch(err => {
   console.error(err);

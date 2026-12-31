@@ -104,6 +104,13 @@ vanilla Sliver HTTP implants send no custom header. Non-default
 Havoc (`PortBind=80`), Adaptix (`port_bind=80`), and the portal's internal
 probe stay on container port `80`.
 
+The same tab's **Stack Config Drift** panel is a read-only check of current
+settings, the last `lab_render` files, and live containers. It reports
+`render_required`, `restart_required`, `recreate_required` (host-published
+ports need a Compose recreate), and `manual_sync_required` for the static
+`mythic_httpx` seed, and offers an explicitly confirmed restart of
+`redirector`, `meridian`, and `havoc` only.
+
 You can also configure everything up front by editing `Docker/.env` directly —
 the portal reads it as its fallback, so the UI is an override, not a
 requirement. And if you would rather run file-only, the tab still emits the

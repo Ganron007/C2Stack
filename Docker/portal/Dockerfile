@@ -32,7 +32,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # down - not a degraded feature.
 COPY portal/app.py portal/c2backends.py portal/adaptix_client.py \
      portal/havoc_client.py portal/sliver_client.py \
-     portal/labconfig.py portal/lagrender.py ./
+     portal/labconfig.py portal/lagrender.py portal/drift.py ./
 COPY portal/static/ ./static/
 
 # Immutable source templates live in the image, outside /render. /render is a

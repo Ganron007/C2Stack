@@ -173,15 +173,27 @@ static httpx seed noted below is the exception).
   changing it press **Render config for the stack** and restart `havoc` before
   new Havoc Demon builds.
 - **Stack scope** (header name/value, prefixes including `mythic_httpx_uri_prefix`,
-  control ports, `meridian_dns_port`, DNS domain) is written by the portal into
-  a shared `lab_render` volume as the real files the consumers read: the Apache
-  vhost, the Meridian listener config, and the Havoc profile. The flow is
-  **edit → Save → "Render config for the stack" → restart the named containers**.
-  The portal is the only writer (consumers mount the volume read-only); each
-  consumer prefers the rendered file and falls back to its own environment
-  rendering when absent, so a plain `docker compose up` is unaffected. The
-  static `Docker/mythic/httpx/agent_config.json` seed is not templated: header
-  or `mythic_httpx_uri_prefix` rotations require editing that JSON to match.
+  control ports, `meridian_dns_port`, DNS domain): header/prefix/DNS settings are
+  written by the portal into a shared `lab_render` volume as the real files the
+  consumers read: the Apache vhost, the Meridian listener config, and the Havoc
+  profile. The flow is **edit → Save → "Render config for the stack" → restart
+  the named containers**. The portal is the only writer (consumers mount the
+  volume read-only); each consumer prefers the rendered file and falls back to
+  its own environment rendering when absent, so a plain `docker compose up` is
+  unaffected. Host-published port settings (`redirector_http_port` mapping,
+  `meridian_dns_port`, `sliver_ctrl_port`, `havoc_ts_port`, `adaptix_ts_port`,
+  `mythic_ui_port`) are Compose mappings: a `docker restart` cannot change them,
+  so the drift HUD reports **Recreate Required** and they need a Compose
+  recreate. The static `Docker/mythic/httpx/agent_config.json` seed is not
+  templated: header or `mythic_httpx_uri_prefix` rotations require editing that
+  JSON to match and are reported as **Manual Seed Sync**.
+- **Drift HUD & confirmed restart:** `GET /api/config/drift` compares
+  expected output from current settings/templates against the last rendered
+  `lab_render` file and the live container file for `redirector`, `meridian`,
+  and `havoc`. `POST /api/config/restart` requires `confirm: true` and an
+  explicit target subset of those three; it refuses other targets. Drift
+  checks are read-only and never return rendered file contents or Havoc
+  credentials.
 - **Sliver route gate:** `SLIVER_HEADER_GATE` defaults to `off` (path-only)
   because vanilla Sliver HTTP implants send no custom header; set `on` only for
   a header-aware Sliver implant.
@@ -191,6 +203,8 @@ static httpx seed noted below is the exception).
 | Portal → **⚙️ Lab Config** | All 17 settings, live, with validation + provenance badges |
 | `POST /api/config/apply` | Render the vhost + Meridian config + Havoc profile into `lab_render` |
 | `GET /api/config/rendered` | The actual file contents the consumers will read |
+| `GET /api/config/drift` | Read-only status per rendered consumer (in sync / render / restart / recreate / manual seed sync) |
+| `POST /api/config/restart` | Confirmation-gated restart of explicit restartable targets (`redirector`, `meridian`, `havoc`) |
 | `GET /api/config/env-file` | `Docker/.env` lines (optional alternative: file-only setup) |
 | `Docker/.env` | Fallback for both scopes; still works with the UI untouched |
 

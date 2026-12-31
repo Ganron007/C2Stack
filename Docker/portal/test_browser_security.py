@@ -60,6 +60,7 @@ def test_portal_csp_allows_app_and_blocks_inline_scripts_and_handlers(monkeypatc
     hostile = '<img src=x onerror="window.__c2stackXss = 1">'
     task_requests: list[str] = []
     status_requests: list[str] = []
+    restart_requests: list[str] = []
 
     with _serve_portal() as base_url, _browser() as browser:
         page: Page = browser.new_page()
@@ -70,6 +71,8 @@ def test_portal_csp_allows_app_and_blocks_inline_scripts_and_handlers(monkeypatc
             path = route.request.url.split("?", 1)[0]
             if path.endswith("/api/ops/task"):
                 task_requests.append(path)
+            if path.endswith("/api/config/restart"):
+                restart_requests.append(path)
             if path.endswith("/api/status"):
                 status_requests.append(path)
                 payload = {
@@ -111,6 +114,55 @@ def test_portal_csp_allows_app_and_blocks_inline_scripts_and_handlers(monkeypatc
                 }
             elif path.endswith("/api/ops/catalogues"):
                 payload = {"catalogues": {}}
+            elif path.endswith("/api/config/drift"):
+                payload = {
+                    "ok": True,
+                    "targets": {
+                        "redirector": {
+                            "state": "restart_required",
+                            "reason": hostile,
+                            "changed_fields": [hostile],
+                            "restartable": True,
+                        },
+                        "meridian": {
+                            "state": "render_required",
+                            "reason": "stale render",
+                            "changed_fields": [],
+                            "restartable": True,
+                        },
+                        "havoc": {
+                            "state": "in_sync",
+                            "reason": "in sync",
+                            "changed_fields": [],
+                            "restartable": True,
+                        },
+                    },
+                    "summary": {
+                        "restart_required": 1,
+                        "render_required": 1,
+                        "in_sync": 1,
+                    },
+                    "restart_required_targets": ["redirector"],
+                    "render_required_targets": ["meridian"],
+                    "compose": {
+                        "settings": {
+                            "redirector_http_port": {
+                                "label": "Redirector HTTP port",
+                                "value": 80,
+                                "live": 80,
+                                "state": "in_sync",
+                                "reason": "",
+                            }
+                        },
+                        "recreate_required": [],
+                    },
+                    "static_seed": {
+                        "state": "manual_sync_required",
+                        "reason": hostile,
+                        "changed_fields": [hostile],
+                    },
+                    "restartable_targets": ["redirector", "meridian", "havoc"],
+                }
             elif path.endswith("/api/config"):
                 payload = {"settings": []}
             else:
@@ -161,4 +213,16 @@ def test_portal_csp_allows_app_and_blocks_inline_scripts_and_handlers(monkeypatc
         assert page.locator("#backend-chips").get_by_text(hostile, exact=False).count() > 0
         assert page.evaluate("window.__c2stackXss") == 0
         assert not task_requests
+
+        page.locator('.tab-btn[data-tab="tab-config"]').click()
+        page.locator("#config-drift-targets .drift-card").first.wait_for(state="visible")
+        drift_text = page.locator("#config-drift-targets").text_content() or ""
+        assert hostile in drift_text
+        assert page.locator("#config-drift-targets img").count() == 0
+        assert page.locator("#config-drift-compose img").count() == 0
+        assert page.locator("#config-drift-seed img").count() == 0
+        assert page.locator("#config-restart").is_enabled()
+        # Loading/rendering drift must never fire a restart.
+        assert not restart_requests
+        assert page.evaluate("window.__c2stackXss") == 0
         page.close()

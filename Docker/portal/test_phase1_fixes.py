@@ -200,6 +200,7 @@ def test_vhost_fields_unescapes_regex_literals():
     ])
     fields = _vhost_fields(text)
     assert fields["mythic_uri_prefix"] == "/cdn/media.stream"
+    assert fields["mythic_httpx_uri_prefix"] == "/media/uploads"
     assert fields["sliver_uri_prefix"] == "/cloud/storage/objects"
     assert fields["meridian_uri_prefix"] == "/gateway/v1/telemetry"
     assert fields["c2_header_name"] == "X-Request-ID"

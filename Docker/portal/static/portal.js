@@ -1176,10 +1176,27 @@ function initOpsConsole() {
 // configures the stack from the browser instead of editing files.
 //
 // The UI keeps the distinction the backend makes: portal-scope values apply
-// immediately, stack-scope values need the generated .env + a container
-// recreate. Showing that honestly beats a save button that silently does
-// nothing for half the settings.
+// immediately, stack-scope values are rendered into lab_render and then
+// applied by restarting the named consumers. Host-published port changes need
+// a Compose recreate, so the drift HUD reports that separately.
 let cfgSnapshot = null;
+let cfgDriftReport = null;
+let cfgPendingRestartTargets = [];
+
+const DRIFT_META = {
+  in_sync: { label: 'In Sync', cls: 'running' },
+  render_required: { label: 'Render Needed', cls: 'warn' },
+  restart_required: { label: 'Restart Required', cls: 'warn' },
+  recreate_required: { label: 'Recreate Required', cls: 'warn' },
+  manual_sync_required: { label: 'Manual Seed Sync', cls: 'warn' },
+  unknown: { label: 'Unknown', cls: 'stopped' },
+};
+
+function driftBadge(state) {
+  const meta = DRIFT_META[state] || DRIFT_META.unknown;
+  return '<span class="status-badge ' + esc(meta.cls) + '">' +
+    esc(meta.label) + '</span>';
+}
 
 async function initLabConfig() {
   document.getElementById('config-save').addEventListener('click', cfgSave);
@@ -1192,13 +1209,205 @@ async function initLabConfig() {
   });
   document.getElementById('config-apply').addEventListener('click', cfgApply);
   document.getElementById('config-show').addEventListener('click', cfgShowRendered);
+  document.getElementById('config-drift-refresh').addEventListener('click', cfgLoadDrift);
+  document.getElementById('config-restart').addEventListener('click', cfgRequestRestart);
+  document.getElementById('config-restart-cancel').addEventListener('click', cfgCancelRestart);
+  document.getElementById('config-restart-confirm').addEventListener('click', cfgConfirmRestart);
   cfgLoad();
+  cfgLoadDrift();
 }
 
-// Render the sibling containers' config files, then offer the restart.
-// Rendering is separated from restarting on purpose: bouncing a live C2
-// backend is not something a settings form should do unasked, so the button
-// renders and then names the containers the operator still has to restart.
+async function cfgLoadDrift() {
+  const summaryEl = document.getElementById('config-drift-summary');
+  if (summaryEl) {
+    summaryEl.textContent = 'Checking drift…';
+    summaryEl.className = 'hint-inline';
+  }
+  try {
+    const res = await fetch('/api/config/drift');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    cfgDriftReport = await res.json();
+  } catch (err) {
+    cfgDriftReport = null;
+    if (summaryEl) {
+      summaryEl.textContent = 'Could not check drift: ' + err.message;
+      summaryEl.className = 'hint-inline err';
+    }
+    cfgRenderDrift();
+    return;
+  }
+  cfgRenderDrift();
+}
+
+function cfgRenderDrift() {
+  const summaryEl = document.getElementById('config-drift-summary');
+  const targetsEl = document.getElementById('config-drift-targets');
+  const composeEl = document.getElementById('config-drift-compose');
+  const seedEl = document.getElementById('config-drift-seed');
+  const restartBtn = document.getElementById('config-restart');
+  const restartStatus = document.getElementById('config-restart-status');
+  if (!cfgDriftReport || !cfgDriftReport.ok) {
+    if (!summaryEl.textContent || summaryEl.textContent.startsWith('Checking')) {
+      summaryEl.textContent = 'Drift report unavailable.';
+    }
+    targetsEl.innerHTML = '';
+    composeEl.innerHTML = '';
+    seedEl.innerHTML = '';
+    cfgPendingRestartTargets = [];
+    restartBtn.disabled = true;
+    return;
+  }
+  const data = cfgDriftReport;
+  const targets = data.targets || {};
+  const targetOrder = ['redirector', 'meridian', 'havoc'];
+  const counts = data.summary || {};
+  const parts = [];
+  ['in_sync', 'render_required', 'restart_required', 'unknown'].forEach(key => {
+    if (counts[key]) parts.push((DRIFT_META[key] || { label: key }).label + ': ' + counts[key]);
+  });
+  const composeRecreate = (data.compose && data.compose.recreate_required) || [];
+  if (composeRecreate.length) parts.push('Compose recreate: ' + composeRecreate.length);
+  summaryEl.textContent = parts.length ? parts.join(' · ') : 'No drift detected.';
+  summaryEl.className = 'hint-inline' + (
+    (data.restart_required_targets || []).length ||
+    (data.render_required_targets || []).length ||
+    composeRecreate.length ? ' warn' : '');
+
+  targetsEl.innerHTML = targetOrder.map(key => {
+    const info = targets[key];
+    if (!info) return '';
+    const changed = (info.changed_fields || []).map(esc).join(', ');
+    return '<div class="drift-card">' +
+      '<div class="drift-card-head"><strong>' + esc(key.toUpperCase()) + '</strong>' +
+      driftBadge(info.state) + '</div>' +
+      '<div class="drift-reason">' + esc(info.reason || '') + '</div>' +
+      (changed ? '<div class="drift-fields">Changed: ' + changed + '</div>' : '') +
+      '</div>';
+  }).join('');
+
+  const composeSettings = (data.compose && data.compose.settings) || {};
+  const composeRows = Object.keys(composeSettings).map(key => {
+    const info = composeSettings[key];
+    const live = info.live === null || info.live === undefined ? '?' : info.live;
+    return '<tr><td>' + esc(info.label || key) + '</td><td>' + esc(info.value) +
+      '</td><td>' + esc(live) + '</td><td>' + driftBadge(info.state) +
+      (info.reason ? '<div class="drift-reason">' + esc(info.reason) + '</div>' : '') +
+      '</td></tr>';
+  }).join('');
+  composeEl.innerHTML = composeRows
+    ? '<div class="drift-section"><h4>Published port mappings (Compose recreate)</h4>' +
+      '<table class="drift-table"><thead><tr><th>Setting</th><th>Saved</th>' +
+      '<th>Live</th><th>Status</th></tr></thead><tbody>' + composeRows +
+      '</tbody></table></div>'
+    : '';
+
+  const seed = data.static_seed || {};
+  seedEl.innerHTML = seed.state
+    ? '<div class="drift-section"><h4>Mythic httpx static seed (manual)</h4>' +
+      '<div class="drift-reason">' + driftBadge(seed.state) + ' ' +
+      esc(seed.reason || '') +
+      ((seed.changed_fields || []).length
+        ? ' · Changed: ' + (seed.changed_fields || []).map(esc).join(', ') : '') +
+      '</div></div>'
+    : '';
+
+  const renderNeeded = data.render_required_targets || [];
+  cfgPendingRestartTargets = (data.restart_required_targets || [])
+    .filter(name => Object.prototype.hasOwnProperty.call(targets, name));
+  restartBtn.disabled = cfgPendingRestartTargets.length === 0;
+  if (renderNeeded.length && !cfgPendingRestartTargets.length) {
+    restartStatus.textContent = 'Render the stack first, then restart: ' + renderNeeded.join(', ');
+    restartStatus.className = 'hint-inline warn';
+  } else if (cfgPendingRestartTargets.length) {
+    restartStatus.textContent = 'Confirmation required before restarting: ' +
+      cfgPendingRestartTargets.join(', ');
+    restartStatus.className = 'hint-inline warn';
+  } else if (composeRecreate.length) {
+    restartStatus.textContent = 'Host-port changes need a Compose recreate: ' +
+      composeRecreate.join(', ');
+    restartStatus.className = 'hint-inline warn';
+  } else {
+    restartStatus.textContent = 'No rendered consumers need a restart.';
+    restartStatus.className = 'hint-inline';
+  }
+}
+
+function cfgRequestRestart() {
+  const modal = document.getElementById('config-restart-modal');
+  const list = document.getElementById('config-restart-list');
+  const status = document.getElementById('config-restart-status');
+  const targets = cfgPendingRestartTargets.slice();
+  if (!targets.length) {
+    status.textContent = 'No restart-required rendered consumers.';
+    status.className = 'hint-inline';
+    return;
+  }
+  list.innerHTML = targets.map(name => '<li>' + esc(name) + '</li>').join('');
+  modal.hidden = false;
+  status.textContent = 'Explicit confirmation required before restarting: ' + targets.join(', ');
+  status.className = 'hint-inline warn';
+}
+
+function cfgCancelRestart() {
+  const modal = document.getElementById('config-restart-modal');
+  const status = document.getElementById('config-restart-status');
+  modal.hidden = true;
+  status.textContent = 'Restart cancelled; no containers were touched.';
+  status.className = 'hint-inline';
+}
+
+async function cfgConfirmRestart() {
+  const modal = document.getElementById('config-restart-modal');
+  const confirmBtn = document.getElementById('config-restart-confirm');
+  const status = document.getElementById('config-restart-status');
+  const targets = cfgPendingRestartTargets.slice();
+  if (!targets.length) {
+    cfgCancelRestart();
+    return;
+  }
+  confirmBtn.disabled = true;
+  status.textContent = 'Restarting ' + targets.join(', ') + '…';
+  status.className = 'hint-inline warn';
+  let resultText = '';
+  let resultClass = 'hint-inline';
+  try {
+    const res = await fetch('/api/config/restart', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targets: targets, confirm: true }),
+    });
+    let data = {};
+    try { data = await res.json(); } catch (err) { data = {}; }
+    if (!res.ok) {
+      status.textContent = 'Restart failed: ' + (data.detail || res.statusText);
+      status.className = 'hint-inline err';
+      return;
+    }
+    const restarted = data.restarted || [];
+    const failed = data.failed || [];
+    const details = (data.results || []).filter(r => !r.ok && r.error)
+      .map(r => r.target + ': ' + r.error).join('; ');
+    resultText = (restarted.length ? 'Restarted: ' + restarted.join(', ') : 'No containers restarted.') +
+      (failed.length ? ' · Failed: ' + failed.join(', ') : '') +
+      (details ? ' (' + details + ')' : '');
+    resultClass = 'hint-inline' + (failed.length ? ' err' : '');
+    modal.hidden = true;
+    await cfgLoadDrift();
+    status.textContent = resultText;
+    status.className = resultClass;
+    if (typeof _statusRefresh === 'function') await _statusRefresh();
+  } catch (err) {
+    status.textContent = 'Restart request failed: ' + err.message;
+    status.className = 'hint-inline err';
+  } finally {
+    confirmBtn.disabled = false;
+  }
+}
+
+// Render the sibling containers' config files, then show drift and offer an
+// explicitly confirmed restart. Rendering is separated from restarting on
+// purpose: bouncing a live C2 backend is not something a settings form should
+// do unasked.
 async function cfgApply() {
   const btn = document.getElementById('config-apply');
   const status = document.getElementById('config-apply-status');
@@ -1220,17 +1429,21 @@ async function cfgApply() {
       const written = (data.written || []).map(w =>
         w.target + ' (' + w.bytes + ' B)').join(', ');
       const learned = Object.keys(data.discovered_from_stack || {});
+      const restart = data.restart_required || [];
       status.textContent = 'Rendered ' + written +
-        '. Restart to apply: ' + (data.restart_required || []).join(', ') +
+        (restart.length
+          ? '. Restart to apply: ' + restart.join(', ')
+          : '. Rendered files already match saved settings — no restart required.') +
         (learned.length
           ? ' · read live values from: ' + learned.join(', ')
           : '');
-      status.className = 'hint-inline warn';
+      status.className = 'hint-inline' + (restart.length ? ' warn' : '');
     }
     // The render may have adopted live values, so re-read rather than reuse
     // the pre-render snapshot.
     await cfgLoad();
     cfgShowRendered();
+    await cfgLoadDrift();
   } catch (err) {
     status.textContent = 'Render request failed: ' + err.message;
     status.className = 'hint-inline err';
@@ -1396,6 +1609,7 @@ async function cfgSave() {
     } else {
       cfgStatus('Saved ' + n + ' setting(s) — applied immediately.', '');
     }
+    cfgLoadDrift();
   } catch (err) {
     cfgStatus('Save failed: ' + err.message, 'err');
   } finally {

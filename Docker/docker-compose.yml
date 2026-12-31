@@ -10,7 +10,7 @@
 #   docker compose --env-file .env --profile mythic up -d --build
 # With Adaptix (builds from source, ~5-10 min first run):
 #   docker compose --env-file .env --profile adaptix up -d --build
-# All four frameworks:
+# All five frameworks:
 #   docker compose --env-file .env --profile mythic --profile adaptix up -d --build
 #
 # Networks:

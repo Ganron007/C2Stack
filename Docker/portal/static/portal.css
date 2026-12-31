@@ -1022,6 +1022,46 @@ body {
 .pane-sub { font-size: .8rem; color: var(--text-muted); line-height: 1.5; }
 .empty-row { text-align: center; color: var(--text-muted); font-style: italic; }
 
+/* ---- Lab configuration drift HUD ---- */
+.config-drift-head {
+  display: flex; justify-content: space-between; align-items: flex-start;
+  gap: .75rem; flex-wrap: wrap; margin-bottom: .55rem;
+}
+.drift-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: .6rem; margin: .65rem 0;
+}
+.drift-card {
+  border: 1px solid rgba(255, 255, 255, .08); border-radius: 6px;
+  background: rgba(255, 255, 255, .02); padding: .6rem .7rem;
+}
+.drift-card-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: .4rem; margin-bottom: .35rem;
+}
+.drift-card-head strong { font-size: .82rem; }
+.drift-reason { font-size: .74rem; color: var(--text-muted); line-height: 1.45; }
+.drift-fields { font-size: .72rem; color: var(--amber-light); margin-top: .25rem; }
+.drift-section { margin-top: .65rem; }
+.drift-table { width: 100%; border-collapse: collapse; font-size: .76rem; }
+.drift-table th, .drift-table td {
+  text-align: left; padding: .35rem .45rem;
+  border-bottom: 1px solid rgba(255, 255, 255, .06);
+}
+.drift-table th { color: var(--text-muted); font-weight: 600; }
+.drift-confirm {
+  margin-top: .8rem; padding: .75rem; border-radius: 6px;
+  border: 1px solid rgba(239, 68, 68, .45);
+  background: rgba(239, 68, 68, .06);
+}
+.drift-confirm[hidden] { display: none; }
+.drift-confirm-list { margin: .55rem 0 .2rem 1.2rem; font-size: .78rem; }
+.drift-confirm-list li { margin: .15rem 0; }
+.status-badge.warn {
+  background: rgba(245, 158, 11, .15); color: var(--amber-light);
+  border: 1px solid rgba(245, 158, 11, .45);
+}
+
 .ops-target {
   padding: .6rem .75rem; border-radius: 6px; margin-bottom: .85rem;
   border: 1px solid var(--border-dim); background: var(--bg-secondary);

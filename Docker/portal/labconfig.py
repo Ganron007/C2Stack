@@ -21,10 +21,12 @@ Design
 - `scope` is honest about propagation. Portal-scope values change
   immediately (stagers, build forms, defaults handed to teamserver APIs).
   Stack-scope values are consumed by OTHER containers at their own boot
-  (redirector routes, Havoc's profile, Meridian's listener config), so the
-  UI cannot apply them; instead `render_env_file()` produces the exact
-  `Docker/.env` lines the operator needs, which keeps the required manual
-  step visible instead of pretending a restart is enough.
+  (redirector routes, Havoc's profile, Meridian's listener config); the
+  portal renders those files via `lagrender.py` into the shared `lab_render`
+  volume and the operator restarts the named consumers. Host-published
+  Compose ports need a full Compose recreate instead of a container restart;
+  the Lab Config drift view reports that distinction honestly. `render_env_file()`
+  remains the optional file-only path.
 
 This is a lab control panel for authorised red-team use against systems you
 own or have written permission to test.
@@ -43,8 +45,9 @@ CONFIG_PATH = os.environ.get(
     "LAB_CONFIG_PATH", "/data/lab-config.json")
 
 # scope "portal" -> consumed by the portal process only; applies instantly.
-# scope "stack"  -> consumed by sibling containers at boot; needs Docker/.env
-#                   + a container recreate (surfaced via render_env_file).
+# scope "stack"  -> consumed by sibling containers at boot; rendered into
+#                   lab_render and applied by restarting the named consumers
+#                   (host-port changes still need a Compose recreate).
 SETTINGS: dict[str, dict[str, Any]] = {
     "victim_redirector_ip": {
         "label": "Victim-facing C2 / redirector IP",

@@ -120,6 +120,7 @@ if STATIC_DIR.exists():
 # Lab settings resolve through labconfig (UI override > env > default); see
 # labconfig.py. Reading them through accessors - not module constants - is
 # what makes the values changeable from the UI without restarting anything.
+import drift  # noqa: E402
 import labconfig  # noqa: E402
 
 REDIRECTOR_HOST = os.environ.get("REDIRECTOR_HOST", "127.0.0.1")
@@ -1360,11 +1361,230 @@ def get_lab_config() -> dict[str, Any]:
                             "teamserver API.",
             "stack_scope": "Read by OTHER containers when they boot (Apache "
                            "routes, Havoc's rendered profile, Meridian's "
-                           "listener config). Change it here, then copy the "
-                           "env file below into Docker/.env and recreate the "
-                           "containers.",
+                           "listener config). Save, then press 'Render config "
+                           "for the stack' to write the lab_render files, then "
+                           "restart the named containers. Host-port changes "
+                           "require a Compose recreate, not a container restart.",
         },
     }
+
+
+class RestartRenderedRequest(BaseModel):
+    targets: list[str] = Field(
+        default_factory=list,
+        description="Rendered consumer targets to restart: redirector, meridian, havoc",
+    )
+    confirm: bool = Field(
+        False,
+        description="Must be true - explicit confirmation for a disruptive restart",
+    )
+
+
+def _read_local_text_file(path: str) -> str | None:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def _read_container_text_file(container_id: str, path: str, timeout: int = 10) -> str | None:
+    """Read one fixed file from a resolved container (read-only docker exec)."""
+    if not container_id:
+        return None
+    try:
+        done = subprocess.run(
+            ["docker", "exec", container_id, "cat", path],
+            capture_output=True, timeout=timeout, check=False)
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        return None
+    if done.returncode != 0 or not done.stdout:
+        return None
+    return done.stdout.decode("utf-8", "replace")
+
+
+def _expected_drift_configs() -> tuple[dict[str, str | None], dict[str, str]]:
+    """Compute the configs the current settings should produce (no writes)."""
+    import lagrender
+
+    expected: dict[str, str | None] = {
+        "redirector": None, "meridian": None, "havoc": None}
+    errors: dict[str, str] = {}
+    tdir = lagrender.TEMPLATE_DIR
+
+    redirector_tpl = _read_local_text_file(
+        os.path.join(tdir, "c2stack.conf.template"))
+    if redirector_tpl is None:
+        errors["redirector"] = f"redirector template missing in {tdir}"
+    else:
+        try:
+            expected["redirector"] = lagrender.render_redirector(redirector_tpl)
+        except Exception as exc:  # noqa: BLE001 - surfaced as unknown state
+            errors["redirector"] = f"redirector render failed: {str(exc)[:200]}"
+
+    try:
+        expected["meridian"] = json.dumps(
+            lagrender.render_meridian(), indent=2) + "\n"
+    except Exception as exc:  # noqa: BLE001
+        errors["meridian"] = f"meridian render failed: {str(exc)[:200]}"
+
+    havoc_tpl = _read_local_text_file(os.path.join(tdir, "havoc.yaotl"))
+    if havoc_tpl is None:
+        errors["havoc"] = f"havoc template missing in {tdir}"
+    else:
+        try:
+            expected["havoc"] = lagrender.render_havoc_profile(havoc_tpl)
+        except Exception as exc:  # noqa: BLE001
+            errors["havoc"] = f"havoc render failed: {str(exc)[:200]}"
+
+    return expected, errors
+
+
+def _meridian_fields(text: str) -> dict[str, str]:
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return {}
+    out: dict[str, str] = {}
+    listeners = data.get("listeners") if isinstance(data, dict) else None
+    if not isinstance(listeners, list):
+        return out
+    for listener in listeners:
+        if not isinstance(listener, dict):
+            continue
+        transport = listener.get("transport")
+        if listener.get("domain"):
+            out["meridian_dns_domain"] = str(listener["domain"])
+        if transport == "http":
+            if listener.get("uri_prefix"):
+                out["meridian_uri_prefix"] = str(listener["uri_prefix"])
+            if listener.get("expect_header_name"):
+                out["c2_header_name"] = str(listener["expect_header_name"])
+            if listener.get("expect_header_value"):
+                out["c2_header_value"] = str(listener["expect_header_value"])
+    return out
+
+
+def _drift_changed_fields(
+    target: str,
+    expected: str | None,
+    comparison: str | None,
+) -> list[str]:
+    if expected is None or comparison is None:
+        return []
+    parser = {
+        "redirector": _vhost_fields,
+        "meridian": _meridian_fields,
+        "havoc": _havoc_fields,
+    }.get(target)
+    if parser is None:
+        return []
+    left, right = parser(expected), parser(comparison)
+    return sorted(
+        key for key in set(left) | set(right) if left.get(key) != right.get(key))
+
+
+def build_drift_report() -> dict[str, Any]:
+    """Compare expected -> last render -> live container config (read-only)."""
+    import lagrender
+
+    containers = get_docker_containers()
+    expected, errors = _expected_drift_configs()
+    targets: dict[str, Any] = {}
+    target_counts: dict[str, int] = {}
+    for target in drift.RESTARTABLE_TARGETS:
+        spec = drift.TARGET_SPECS[target]
+        render_path = getattr(lagrender, spec["render_attr"])
+        rendered = _read_local_text_file(render_path)
+        container = _find_service_container(containers, spec["service"])
+        live = None
+        if container and container.get("Id"):
+            live = _read_container_text_file(str(container["Id"]), spec["live_path"])
+        status = drift.target_drift(
+            expected.get(target), rendered, live,
+            expected_error=errors.get(target))
+        comparison = live if live is not None else rendered
+        status.update({
+            "target": target,
+            "service": spec["service"],
+            "restartable": True,
+            "container_found": container is not None,
+            "render_file": render_path,
+            "live_path": spec["live_path"],
+            "changed_fields": _drift_changed_fields(
+                target, expected.get(target), comparison),
+        })
+        targets[target] = status
+        target_counts[status["state"]] = target_counts.get(status["state"], 0) + 1
+
+    compose_settings: dict[str, Any] = {}
+    compose_counts: dict[str, int] = {}
+    for key, spec in drift.PORT_SETTINGS.items():
+        default = labconfig.SETTINGS.get(key, {}).get("default", "0")
+        try:
+            saved = labconfig.get_int(key, int(default))
+        except (TypeError, ValueError):
+            saved = 0
+        container = _find_service_container(containers, spec["service"])
+        info = drift.compose_port_drift(
+            saved, container, spec["private_port"], spec["protocol"])
+        info.update({
+            "key": key,
+            "label": labconfig.SETTINGS.get(key, {}).get("label", key),
+            "service": spec["service"],
+            "value": saved,
+            "private_port": spec["private_port"],
+            "protocol": spec["protocol"],
+        })
+        compose_settings[key] = info
+        compose_counts[info["state"]] = compose_counts.get(info["state"], 0) + 1
+
+    seed_container = _find_service_container(containers, "mythic_httpx")
+    seed_text = None
+    if seed_container and seed_container.get("Id"):
+        seed_text = _read_container_text_file(
+            str(seed_container["Id"]),
+            "/Mythic/httpx/c2_code/agent_configs.json")
+    seed = drift.httpx_seed_drift(
+        seed_text,
+        _cfg("c2_header_name"),
+        _cfg("c2_header_value"),
+        _cfg("mythic_httpx_uri_prefix"),
+    )
+    seed.update({
+        "service": "mythic_httpx",
+        "manual": True,
+        "container_found": seed_container is not None,
+        "path": "/Mythic/httpx/c2_code/agent_configs.json",
+    })
+
+    return {
+        "ok": True,
+        "checked_at": datetime.now(UTC).isoformat(),
+        "targets": targets,
+        "summary": target_counts,
+        "restart_required_targets": [
+            name for name, info in targets.items()
+            if info["state"] == "restart_required"],
+        "render_required_targets": [
+            name for name, info in targets.items()
+            if info["state"] == "render_required"],
+        "compose": {
+            "settings": compose_settings,
+            "summary": compose_counts,
+            "recreate_required": [
+                key for key, info in compose_settings.items()
+                if info["state"] == "recreate_required"],
+        },
+        "static_seed": seed,
+        "restartable_targets": list(drift.RESTARTABLE_TARGETS),
+    }
+
+
+@app.get("/api/config/drift")
+def get_config_drift() -> dict[str, Any]:
+    """Read-only per-consumer drift between settings, lab_render, and live files."""
+    return build_drift_report()
 
 
 def _braced_block(text: str, name: str) -> str:
@@ -1452,15 +1672,20 @@ def _vhost_fields(text: str) -> dict[str, str]:
 
     Positional mapping: the template emits routes in mythic, mythic-httpx,
     sliver, havoc, adaptix, meridian order, so the REQUEST_URI conds map to
-    settings by position.
+    settings by position. Preserve the legacy five-route order for old vhosts
+    that predate the httpx route.
     """
     out: dict[str, str] = {}
     conds = re.findall(r"RewriteCond %\{REQUEST_URI\} \^(.+?)\(/\|", text)
-    order = ["mythic_uri_prefix", None, "sliver_uri_prefix",
-             "havoc_uri_prefix", "adaptix_uri_prefix", "meridian_uri_prefix"]
+    if len(conds) >= 6:
+        order = ["mythic_uri_prefix", "mythic_httpx_uri_prefix",
+                 "sliver_uri_prefix", "havoc_uri_prefix",
+                 "adaptix_uri_prefix", "meridian_uri_prefix"]
+    else:
+        order = ["mythic_uri_prefix", "sliver_uri_prefix",
+                 "havoc_uri_prefix", "adaptix_uri_prefix", "meridian_uri_prefix"]
     for cond, key in zip(conds, order, strict=False):
-        if key:
-            out[key] = _unescape_apache_literal(cond)
+        out[key] = _unescape_apache_literal(cond)
     gate = re.search(
         r"RewriteCond %\{HTTP:([A-Za-z0-9!#$%&'*+\-.^_`|~]+)\} \^(.+?)\$ \[NC\]",
         text,
@@ -1575,16 +1800,84 @@ def apply_lab_config() -> dict[str, Any]:
     not a side effect a settings form should trigger without being explicit).
     """
     import lagrender
+    before = {
+        target: _read_local_text_file(
+            getattr(lagrender, drift.TARGET_SPECS[target]["render_attr"]))
+        for target in drift.RESTARTABLE_TARGETS
+    }
     discovered = _observe_live_stack()
     try:
         result = lagrender.render_all()
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=500,
                             detail=f"render failed: {exc}") from exc
+    changed_targets: list[str] = []
+    for written in result.get("written", []):
+        target = written.get("target")
+        if target not in before:
+            continue
+        path = written.get("path") or getattr(
+            lagrender, drift.TARGET_SPECS[target]["render_attr"])
+        if _read_local_text_file(path) != before[target]:
+            changed_targets.append(target)
     result["discovered_from_stack"] = discovered
-    result["restart_required"] = [
-        w["target"] for w in result.get("written", [])]
+    result["changed_targets"] = changed_targets
+    result["restart_required"] = changed_targets
     return result
+
+
+@app.post("/api/config/restart", dependencies=[Depends(verify_operator_auth)])
+def restart_rendered_containers(req: RestartRenderedRequest) -> dict[str, Any]:
+    """Restart explicitly confirmed rendered consumers only.
+
+    Rendering writes files; restarting a live C2 backend remains a separate,
+    confirmation-gated action. Only redirector/meridian/havoc are restartable
+    here; host-port changes need a Compose recreate and are refused by the
+    target allowlist.
+    """
+    if req.confirm is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="explicit confirmation required (confirm=true)",
+        )
+    targets, errors = drift.validate_restart_targets(req.targets)
+    if errors:
+        raise HTTPException(status_code=400, detail="; ".join(errors))
+
+    containers = get_docker_containers()
+    project = os.environ.get("COMPOSE_PROJECT_NAME", "c2stack")
+    results: list[dict[str, Any]] = []
+    for target in targets:
+        service = drift.TARGET_SPECS[target]["service"]
+        container = _find_service_container(containers, service)
+        if not container or not container.get("Id"):
+            results.append({
+                "target": target,
+                "service": service,
+                "ok": False,
+                "container_id": None,
+                "error": (
+                    f"No unambiguous container for service '{service}' in "
+                    f"Compose project '{project}'"
+                ),
+            })
+            continue
+        container_id = str(container["Id"])
+        ok = run_container_lifecycle(container_id, "restart")
+        results.append({
+            "target": target,
+            "service": service,
+            "ok": bool(ok),
+            "container_id": container_id,
+            "error": None if ok else "restart command failed",
+        })
+    return {
+        "ok": all(item["ok"] for item in results),
+        "action": "restart",
+        "results": results,
+        "restarted": [item["target"] for item in results if item["ok"]],
+        "failed": [item["target"] for item in results if not item["ok"]],
+    }
 
 
 @app.get("/api/config/rendered")
