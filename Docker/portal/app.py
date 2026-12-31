@@ -1123,6 +1123,11 @@ class TaskRequest(BaseModel):
     backend: str = Field(..., description="meridian | mythic | havoc | adaptix | sliver")
     command: str = Field(..., description="Raw command line (alias commands take "
                                            "a plain string, not JSON)")
+    task_command: str | None = Field(
+        None, description="Optional Mythic command name (default 'shell')")
+    params: Any = Field(
+        None, description="Optional command params; strings pass through, "
+                          "other values are JSON-encoded")
     callback_id: int | None = Field(None, description="Mythic callback id")
     wait: int = Field(25, description="Seconds to collect output")
     upload_data_b64: str | None = Field(
@@ -1559,8 +1564,9 @@ def ops_task(req: TaskRequest) -> dict[str, Any]:
     """
     try:
         if req.backend == "meridian":
+            result = cb.meridian_exec(req.session_id, req.command)
             return {"ok": True, "backend": "meridian",
-                    "result": cb.meridian_exec(req.session_id, req.command)}
+                    "task_id": result.get("queued"), "result": result}
         if req.backend == "mythic":
             if req.callback_id is not None:
                 cid = req.callback_id
@@ -1572,10 +1578,17 @@ def ops_task(req: TaskRequest) -> dict[str, Any]:
                         status_code=400,
                         detail="invalid mythic callback id; expected numeric callback_id or session_id",
                     ) from exc
+            cmd_name = (req.task_command or "shell").strip() or "shell"
+            if req.params is None:
+                cmd_params = req.command
+            elif isinstance(req.params, str):
+                cmd_params = req.params
+            else:
+                cmd_params = json.dumps(req.params)
             client = cb.MythicClient()
             # `shell` is an ALIAS command: params is the RAW command line, not JSON.
             out = client.post("/api/v1.4/create_task_webhook",
-                              {"input": {"command": "shell", "params": req.command,
+                              {"input": {"command": cmd_name, "params": cmd_params,
                                          "callback_id": cid}})
             task_id = out.get("id")
             # Preserve the accepted task ID in the response. Result polling is
@@ -1594,8 +1607,11 @@ def ops_task(req: TaskRequest) -> dict[str, Any]:
                         upload_data_b64=req.upload_data_b64))}
         if req.backend == "sliver":
             import sliver_client as sc
+            result = sc.task(req.session_id, req.command)
             return {"ok": True, "backend": "sliver",
-                    "result": sc.task(req.session_id, req.command)}
+                    "task_id": result.get("queued"),
+                    "async": bool(result.get("async")),
+                    "result": result}
         raise HTTPException(status_code=400,
                             detail=f"unsupported backend '{req.backend}'")
     except cb.BackendError as exc:
@@ -1875,13 +1891,26 @@ def ops_adaptix_task(req: AdaptixTaskRequest) -> dict[str, Any]:
 
 
 @app.get("/api/ops/adaptix/results")
-def ops_adaptix_results(agent_id: str, limit: int = 50) -> dict[str, Any]:
-    """Completed Adaptix tasks WITH output (synchronous, no WebSocket needed)."""
+def ops_adaptix_results(agent_id: str, limit: int = 50,
+                        task_id: str | None = None) -> dict[str, Any]:
+    """Completed Adaptix tasks WITH output (synchronous, no WebSocket needed).
+
+    When ``task_id`` is supplied, fetch at least 100 tasks internally and
+    filter to the exact ``a_task_id`` match.
+    """
     import adaptix_client as ax
     try:
         ac = ax.AdaptixClient()
         ac.login()
-        return {"ok": True, "tasks": ac.completed_tasks(agent_id, limit=limit)}
+        fetch_limit = max(limit, 100) if task_id else limit
+        tasks = ac.completed_tasks(agent_id, limit=fetch_limit)
+        if task_id:
+            tasks = [
+                t for t in (tasks or [])
+                if isinstance(t, dict)
+                and str(t.get("a_task_id") or "") == task_id
+            ]
+        return {"ok": True, "tasks": tasks}
     except cb.BackendError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
