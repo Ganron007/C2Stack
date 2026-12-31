@@ -54,4 +54,8 @@ ENV PATH="/root/.sliver/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 # root-path configuration is needed or possible).
 # PATH must include the Go toolchain the server downloads to /root/.sliver/go,
 # otherwise implant generation via garble fails ("exec: go: not found").
+# Bake bootstrap.sh into the image so standalone `docker build` + `docker run`
+# works without depending on the Compose bind mount.
+COPY bootstrap.sh /bootstrap.sh
+RUN chmod +x /bootstrap.sh
 CMD ["/bin/bash", "/bootstrap.sh"]

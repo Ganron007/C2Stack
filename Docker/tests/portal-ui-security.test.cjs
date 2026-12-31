@@ -276,6 +276,21 @@ context.fetch = window.fetch;
   const configStatus = elements.get('config-status').textContent;
   assert.ok(configStatus.includes('Saved 1 setting(s)'), configStatus);
 
+  // DES-01: saving victim_redirector_ip surfaces the Havoc render/restart note.
+  fetchHandler = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      applied: { victim_redirector_ip: '192.0.2.55' }, cleared: [],
+      settings: {}, env_file: '', restart_required: [],
+    }),
+  });
+  await context.cfgSave();
+  const victimIpStatus = elements.get('config-status').textContent;
+  assert.ok(victimIpStatus.includes('Render config for the stack'), victimIpStatus);
+  assert.ok(victimIpStatus.includes('restart havoc'), victimIpStatus);
+  assert.ok(elements.get('config-status').className.includes('warn'));
+
   console.log('portal security, escaping and UI contract checks passed');
 })().catch(err => {
   console.error(err);

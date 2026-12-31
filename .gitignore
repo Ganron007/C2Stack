@@ -33,7 +33,7 @@ crash.log
 crash.*.log
 
 # Docker local env (copy from .env.example)
-C2Stack/Docker/.env
+Docker/.env
 .env
 Docker/mythic/apollo/rabbitmq_config.generated.json
 
@@ -44,6 +44,7 @@ Docker/mythic/apollo/rabbitmq_config.generated.json
 /internal/
 Doc/internal/
 doc/internal/
+docs/internal/
 
 # Kali operator workstation: build tree + shared payload exchange folder.
 # docker-compose.kali.yml IS tracked; only the working dir is not.

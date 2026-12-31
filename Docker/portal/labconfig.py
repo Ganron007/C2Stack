@@ -55,7 +55,10 @@ SETTINGS: dict[str, dict[str, Any]] = {
                 "beacon dials (Havoc Hosts, Sliver c2_url, Adaptix "
                 "callback_address, Mythic callback_host, all stagers) is "
                 "derived from this. Set it to the host running this stack as "
-                "seen FROM the victim network.",
+                "seen FROM the victim network. Changing this also requires "
+                "pressing 'Render config for the stack' and restarting havoc "
+                "before new Havoc Demon builds pick up the new Hosts value "
+                "in havoc.yaotl.",
     },
     "redirector_http_port": {
         "label": "Redirector HTTP port",
@@ -99,6 +102,15 @@ SETTINGS: dict[str, dict[str, Any]] = {
         "help": "DNS TXT C2 zone. Only used when the state volume is created "
                 "fresh; an existing meridian_data volume keeps its domain.",
     },
+    "meridian_dns_port": {
+        "label": "Meridian DNS host UDP port",
+        "env": "MERIDIAN_DNS_PORT",
+        "default": "15353",
+        "scope": "stack",
+        "help": "Published host UDP port for the Meridian DNS TXT listener "
+                "(maps to container 5353/udp). Windows mDNS occupies 5353 on "
+                "the host; keep a distinct host port there.",
+    },
     "sliver_uri_prefix": {
         "label": "Sliver URI prefix",
         "env": "SLIVER_URI_PREFIX",
@@ -130,6 +142,15 @@ SETTINGS: dict[str, dict[str, Any]] = {
         "help": "Redirector route for Mythic. The agent posts to "
                 "<prefix>/data and callback_host must stay bare (no path, no "
                 "port) - Mythic's URL parser replaces the path.",
+    },
+    "mythic_httpx_uri_prefix": {
+        "label": "Mythic httpx URI prefix",
+        "env": "MYTHIC_HTTPX_URI_PREFIX",
+        "default": "/media/uploads",
+        "scope": "stack",
+        "help": "Redirector route for the second Mythic httpx malleable "
+                "profile (container listener :82). The static httpx seed "
+                "config must match this prefix and the configured C2 header.",
     },
     "sliver_ctrl_port": {
         "label": "Sliver control port",

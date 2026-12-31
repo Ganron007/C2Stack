@@ -53,8 +53,22 @@ def test_api_status():
         assert "state" in services[svc]
 
 
-def test_redirector_simulation_valid():
-    """Verify valid header forwards to C2 backend."""
+def test_redirector_test_route_delegates_to_real_probe(monkeypatch):
+    """Legacy /api/redirector/test must delegate to cb.probe_redirector()."""
+    captured = {}
+
+    def fake_probe(path, headers, method):
+        captured.update(path=path, headers=headers, method=method)
+        return {
+            "ok": True,
+            "url": "http://redirector:80/gateway/v1/telemetry",
+            "status": 404,
+            "bytes": 14,
+            "verdict": "backend",
+            "explanation": "routed to a C2 backend",
+        }
+
+    monkeypatch.setattr(cb, "probe_redirector", fake_probe)
     payload = {
         "url_path": "/gateway/v1/telemetry",
         "headers": {"X-Request-ID": "cadre-c2"},
@@ -63,41 +77,15 @@ def test_redirector_simulation_valid():
     response = client.post("/api/redirector/test", json=payload)
     assert response.status_code == 200
     data = response.json()
-    assert data["opsec_shielded"] is False
-    assert "MERIDIAN" in data["routed_to"]
-    assert len(data["trace"]) == 3
-    assert data["trace"][1]["status"] == "header_verified"
-    assert data["trace"][2]["status"] == "c2_forwarded"
-
-
-def test_redirector_simulation_shielded():
-    """Verify missing header diverts to CloudEdge CDN Decoy."""
-    payload = {
-        "url_path": "/gateway/v1/telemetry",
-        "headers": {"User-Agent": "Shodan Scanner"},
-        "method": "GET",
-    }
-    response = client.post("/api/redirector/test", json=payload)
-    assert response.status_code == 200
-    data = response.json()
-    assert data["opsec_shielded"] is True
-    assert "Decoy" in data["routed_to"]
-    assert data["trace"][1]["status"] == "shield_divert"
-    assert data["trace"][2]["status"] == "decoy_served"
-
-
-def test_redirector_simulation_prefix_mismatch():
-    """Verify valid header with unknown URI returns 404 mismatch."""
-    payload = {
-        "url_path": "/unknown/secret/path",
+    assert data["verdict"] == "backend"
+    assert data["status"] == 404
+    assert data["bytes"] == 14
+    assert captured == {
+        "path": "/gateway/v1/telemetry",
         "headers": {"X-Request-ID": "cadre-c2"},
         "method": "POST",
     }
-    response = client.post("/api/redirector/test", json=payload)
-    assert response.status_code == 200
-    data = response.json()
-    assert data["http_status"] == 404
-    assert data["trace"][2]["status"] == "not_found"
+    assert "via redirector" not in response.text
 
 
 def test_dns_dissector():
@@ -134,13 +122,20 @@ def test_payload_studio():
         assert len(data[fw]["stagers"]) >= 1
 
 
-def test_fleet_sessions():
-    """Verify fleet radar returns session list."""
+def test_fleet_sessions(monkeypatch):
+    """Verify fleet radar returns session list through the ops_sessions alias."""
+    monkeypatch.setattr("app._probe_mythic_sessions", lambda: [])
+    monkeypatch.setattr("app._probe_meridian_sessions", lambda: [])
+    monkeypatch.setattr("app._probe_havoc_sessions", lambda: [])
+    monkeypatch.setattr("app._probe_adaptix_sessions", lambda: [])
+    monkeypatch.setattr("app._probe_sliver_sessions", lambda: [])
     response = client.get("/api/sessions")
     assert response.status_code == 200
     data = response.json()
     assert "sessions" in data
     assert isinstance(data["sessions"], list)
+    assert "note" in data
+    assert "count" in data and "backends" in data
 VHOST_SAMPLE = """<VirtualHost *:80>
     RewriteCond %{REQUEST_URI} ^/cdn/media/stream(/|$)
     RewriteCond %{HTTP:X-Lab} ^tok-1$ [NC]

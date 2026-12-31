@@ -25,13 +25,55 @@ MYTHIC_ENDPOINT = os.environ.get("MYTHIC_ENDPOINT", "http://mythic_server:17443"
 MYTHIC_UI_PORT = os.environ.get("MYTHIC_UI_PORT", "7443")
 MYTHIC_USER = os.environ.get("MYTHIC_USERNAME", "mythic_admin")
 MYTHIC_PASS = os.environ.get("MYTHIC_PASSWORD", "")
-MYTHIC_DB_CONTAINER = os.environ.get("MYTHIC_DB_CONTAINER", "c2stack-mythic_postgres-1")
+# Empty means resolve dynamically from Compose labels / COMPOSE_PROJECT_NAME.
+MYTHIC_DB_CONTAINER = os.environ.get("MYTHIC_DB_CONTAINER", "")
 
 MERIDIAN_HOST = os.environ.get("MERIDIAN_BACKEND_HOST", "meridian")
 MERIDIAN_PORT = int(os.environ.get("MERIDIAN_BACKEND_PORT", "8080"))
 
+
+def _project_name() -> str:
+    return (os.environ.get("COMPOSE_PROJECT_NAME") or "c2stack").strip() or "c2stack"
+
+
+def default_container_name(service: str, project_name: str | None = None) -> str:
+    """Canonical Compose container name fallback for this project/service."""
+    project = (project_name or _project_name()).strip() or "c2stack"
+    return f"{project}-{service}-1"
+
+
+def resolve_container(service: str, project_name: str | None = None) -> str:
+    """Resolve a Compose service container via labels, with a name fallback.
+
+    Uses Compose labels so non-default ``COMPOSE_PROJECT_NAME`` deployments and
+    custom container names work. Falls back to
+    ``${COMPOSE_PROJECT_NAME:-c2stack}-<service>-1`` when Docker is unavailable
+    or does not return exactly one match.
+    """
+    project = (project_name or _project_name()).strip() or "c2stack"
+    try:
+        done = subprocess.run(
+            [
+                "docker", "ps", "--all",
+                "--filter", f"label=com.docker.compose.project={project}",
+                "--filter", f"label=com.docker.compose.service={service}",
+                "--format", "{{.Names}}",
+            ],
+            capture_output=True, text=True, timeout=3, check=False,
+        )
+        names = [line.strip() for line in (done.stdout or "").splitlines()
+                 if line.strip()]
+        if done.returncode == 0 and len(names) == 1:
+            return names[0]
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        pass
+    return default_container_name(service, project)
+
+
 REDIRECTOR_HOST = os.environ.get("REDIRECTOR_HOST", "redirector")
+_REDIRECTOR_HOST_BASELINE = REDIRECTOR_HOST
 REDIRECTOR_PORT = int(os.environ.get("REDIRECTOR_HTTP_PORT", "80"))
+_REDIRECTOR_PORT_BASELINE = REDIRECTOR_PORT
 
 
 def _default_redirector_internal_port(host: str, published_port: int) -> int:
@@ -53,6 +95,41 @@ def _default_redirector_internal_port(host: str, published_port: int) -> int:
     return 80
 
 
+def _labconfig_get(key: str, fallback: str = "") -> str:
+    try:
+        import labconfig
+        value = labconfig.get(key)
+        if value is not None:
+            return str(value)
+    except Exception:
+        pass
+    return fallback
+
+
+def get_redirector_host() -> str:
+    """Resolve redirector host dynamically, honoring test-patched attributes."""
+    if REDIRECTOR_HOST != _REDIRECTOR_HOST_BASELINE:
+        return REDIRECTOR_HOST
+    return os.environ.get("REDIRECTOR_HOST", "redirector")
+
+
+def get_redirector_port() -> int:
+    """Resolve the host-published redirector port dynamically."""
+    if REDIRECTOR_PORT != _REDIRECTOR_PORT_BASELINE:
+        try:
+            return int(REDIRECTOR_PORT)
+        except (TypeError, ValueError):
+            pass
+    value = _labconfig_get(
+        "redirector_http_port",
+        os.environ.get("REDIRECTOR_HTTP_PORT", "80"),
+    )
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 80
+
+
 def _redirector_internal_port() -> int:
     raw = os.environ.get("REDIRECTOR_INTERNAL_PORT", "").strip()
     if raw:
@@ -64,11 +141,50 @@ def _redirector_internal_port() -> int:
 
 
 REDIRECTOR_INTERNAL_PORT = _redirector_internal_port()
+_REDIRECTOR_INTERNAL_PORT_BASELINE = REDIRECTOR_INTERNAL_PORT
+
+
+def get_redirector_internal_port() -> int:
+    """Resolve the container-internal/loopback redirector port dynamically."""
+    if REDIRECTOR_INTERNAL_PORT != _REDIRECTOR_INTERNAL_PORT_BASELINE:
+        try:
+            return int(REDIRECTOR_INTERNAL_PORT)
+        except (TypeError, ValueError):
+            pass
+    raw = os.environ.get("REDIRECTOR_INTERNAL_PORT", "").strip()
+    if raw:
+        try:
+            return int(raw)
+        except ValueError:
+            pass
+    return _default_redirector_internal_port(
+        get_redirector_host(), get_redirector_port())
+
 
 # Victim/target host the operator drives over SSH (user@host). No defaults:
 # a lab on other addressing must configure these explicitly.
 VICTIM_SSH = os.environ.get("VICTIM_SSH_TARGET", "")
+_VICTIM_SSH_BASELINE = VICTIM_SSH
 VICTIM_SSH_KEY = os.environ.get("VICTIM_SSH_KEY", "")
+_VICTIM_SSH_KEY_BASELINE = VICTIM_SSH_KEY
+
+
+def get_victim_ssh() -> str:
+    """Resolve VICTIM_SSH_TARGET dynamically from labconfig/env."""
+    if VICTIM_SSH != _VICTIM_SSH_BASELINE:
+        return VICTIM_SSH
+    return _labconfig_get(
+        "victim_ssh_target",
+        os.environ.get("VICTIM_SSH_TARGET", ""),
+    )
+
+
+def get_victim_ssh_key() -> str:
+    """Resolve the victim SSH key path dynamically from env."""
+    if VICTIM_SSH_KEY != _VICTIM_SSH_KEY_BASELINE:
+        return VICTIM_SSH_KEY
+    return (os.environ.get("VICTIM_SSH_KEY", "")
+            or os.environ.get("VICTIM_SSH_KEY_PATH", ""))
 
 
 class BackendError(RuntimeError):
@@ -169,8 +285,9 @@ def mythic_task_output(task_id: int) -> list[str]:
 def mythic_psql(sql: str, columns: list[str] | None = None) -> list[dict[str, str]]:
     """Run a query inside the Mythic postgres container. Returns [] on failure
     so callers can distinguish 'no rows' from 'unreachable' via is_available()."""
+    container = MYTHIC_DB_CONTAINER or resolve_container("mythic_postgres")
     cmd = [
-        "docker", "exec", MYTHIC_DB_CONTAINER,
+        "docker", "exec", container,
         "psql", "-U", "mythic_user", "-d", "mythic_db",
         "-t", "-A", "-F", "\t", "-c", sql,
     ]
@@ -203,7 +320,8 @@ def mythic_psql(sql: str, columns: list[str] | None = None) -> list[dict[str, st
 # --------------------------------------------------------------------------
 # Meridian
 # --------------------------------------------------------------------------
-def _meridian_cli(args: list[str], container: str = "c2stack-meridian-1") -> str:
+def _meridian_cli(args: list[str], container: str | None = None) -> str:
+    container = container or resolve_container("meridian")
     cmd = ["docker", "exec", container, "meridian", *args]
     try:
         done = subprocess.run(cmd, capture_output=True, timeout=30, check=False)
@@ -318,7 +436,7 @@ def probe_redirector(path: str, headers: dict[str, str] | None = None,
     ~406 bytes and contains 'CloudEdge'. A backend 404 is 0 or 14 bytes.
     """
     url = (
-        f"http://{REDIRECTOR_HOST}:{REDIRECTOR_INTERNAL_PORT}"
+        f"http://{get_redirector_host()}:{get_redirector_internal_port()}"
         f"{path if path.startswith('/') else '/' + path}"
     )
     req = urllib.request.Request(url, headers=headers or {}, method=method)
@@ -362,7 +480,7 @@ def probe_redirector(path: str, headers: dict[str, str] | None = None,
 # --------------------------------------------------------------------------
 def _victim_host() -> str:
     """Host part of the configured VICTIM_SSH target (user@host → host)."""
-    target = VICTIM_SSH.rsplit("@", 1)[-1].strip()
+    target = get_victim_ssh().rsplit("@", 1)[-1].strip()
     return target.split(":")[0] if target else ""
 
 
@@ -372,13 +490,15 @@ def victim_exec(command: str, timeout: int = 30) -> dict[str, Any]:
     Detached launch uses WMI Win32_Process.Create so the process is not
     killed when the SSH session closes.
     """
-    if not VICTIM_SSH:
+    target = get_victim_ssh()
+    if not target:
         return {"ok": False, "error": "VICTIM_SSH_TARGET is not configured"}
-    key = VICTIM_SSH_KEY if VICTIM_SSH_KEY and os.path.exists(VICTIM_SSH_KEY) else None
+    key_path = get_victim_ssh_key()
+    key = key_path if key_path and os.path.exists(key_path) else None
     cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12"]
     if key:
         cmd += ["-i", key]
-    cmd += [VICTIM_SSH, command]
+    cmd += [target, command]
     try:
         done = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired:

@@ -1,6 +1,6 @@
 """Regression tests for the Meridian code-review findings (#3-#30).
 
-Each test maps to a numbered finding in doc/internal/CAPABILITY-MATRIX.md
+Each test maps to a numbered finding in Doc/internal/CAPABILITY-MATRIX.md
 section 2.4. Run from the repo root:
 
     python -m pytest Docker/meridian/tests/ -q

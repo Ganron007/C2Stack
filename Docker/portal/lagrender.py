@@ -64,8 +64,9 @@ BACKENDS = {
 }
 
 # The httpx profile has its own prefix (mythic_httpx is a second Mythic
-# profile container), and it is NOT one of the five UI prefix settings - it
-# is a separate C2 profile with its own listener.
+# profile container), and it is NOT one of the five UI prefix settings in
+# the original schema; it is exposed via labconfig as
+# `mythic_httpx_uri_prefix`.
 MYTHIC_HTTPX_PREFIX_DEFAULT = "/media/uploads"
 
 
@@ -85,7 +86,7 @@ def _backend(name: str) -> tuple[str, int]:
 
 
 def _httpx_prefix() -> str:
-    return os.environ.get("MYTHIC_HTTPX_URI_PREFIX", MYTHIC_HTTPX_PREFIX_DEFAULT)
+    return labconfig.get("mythic_httpx_uri_prefix")
 
 
 def _escape_regex(val: str) -> str:

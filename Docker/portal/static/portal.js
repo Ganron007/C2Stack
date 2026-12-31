@@ -1371,6 +1371,13 @@ async function cfgSave() {
     }
     const n = Object.keys(data.applied || {}).length + (data.cleared || []).length;
     const restart = data.restart_required || [];
+    const victimIpChanged =
+      Object.prototype.hasOwnProperty.call(data.applied || {}, 'victim_redirector_ip') ||
+      (data.cleared || []).includes('victim_redirector_ip');
+    const victimIpNote = victimIpChanged
+      ? ' Note: Havoc Demon builds bake this IP into havoc.yaotl Hosts - ' +
+        'press "Render config for the stack" and restart havoc.'
+      : '';
     cfgSnapshot = { ...cfgSnapshot, settings: data.settings };
     cfgRender();
     document.getElementById('config-env-out').textContent =
@@ -1383,7 +1390,9 @@ async function cfgSave() {
       // that is no longer necessary.
       cfgStatus('Saved ' + n + ' setting(s). Stack-scope (' + restart.join(', ') +
         '): press "Render config for the stack" below, then restart those ' +
-        'containers.', 'warn');
+        'containers.' + victimIpNote, 'warn');
+    } else if (victimIpChanged) {
+      cfgStatus('Saved ' + n + ' setting(s) — applied immediately.' + victimIpNote, 'warn');
     } else {
       cfgStatus('Saved ' + n + ' setting(s) — applied immediately.', '');
     }

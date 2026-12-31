@@ -37,6 +37,14 @@
 
 ---
 
+> **C2Stack note:** This tree is vendored from upstream Meridian for the C2Stack lab.
+> Relative links below (such as `docs/protocol.md`, `docs/ARCHITECTURE.md`,
+> `docs/OPSEC.md`, `docs/MODULES.md`, `CONTRIBUTING.md`, and `LICENSE`) refer to the
+> upstream repository layout and are not present in this vendored copy. `README.md`
+> and `SECURITY.md` are preserved for attribution; see root `THIRD_PARTY_NOTICES.md`.
+
+---
+
 ## What is Meridian?
 
 Meridian is a **from-scratch C2 framework** designed for lab environments and authorized engagements. It's not a wrapper around existing tools — every component is built independently:

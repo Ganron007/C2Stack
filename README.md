@@ -128,7 +128,7 @@ C2Stack ships with an integrated web management and educational portal:
 - **Live Redirector Visualizer**: Interactive packet flow tracing showing how a matching configured header and URI prefix route a request to a framework service, while a request without the configured header receives the **CloudEdge CDN Decoy Page**. The header is a routing gate, not operator authentication.
 - **Meridian DNS Covert Channel Dissector**: Educational waterfall showing Base32 chunking (RFC 1035 labels), sequence tracking, and wire encryption over UDP 5353.
 - **Cross-Framework Payload Studio**: One-click copy for PowerShell stagers, bash commands, and binary compilations across all 5 frameworks with detection metadata (Sysmon Event IDs, Sigma signatures).
-- **Active Fleet Radar**: Unified live session table aggregating active beacons across Meridian, Sliver, and Havoc.
+- **Active Fleet Radar**: Unified live session table aggregating active beacons across Meridian, Sliver, Havoc, Adaptix, and Mythic.
 
 ---
 
@@ -147,7 +147,7 @@ C2Stack ships with an integrated web management and educational portal:
 
 ### 3. Sliver C2 — General Lateral Movement
 - Feature-rich Go implants supporting Armory extensions, BOFs, and pivot listeners (TCP / SMB).
-- Controlled via `sliver-client` on port `31337`, or headlessly through the portal (sessions + beacons listed, `execute` tasking, and `generate` via `/api/ops/sliver/*`).
+- Controlled via `sliver-client` on port `31337`, or headlessly through the portal (sessions listed and tasked via `execute`; beacons listed and queued asynchronously via `/api/ops/sliver/beacons` and `/api/ops/sliver/tasks`; `generate` via `/api/ops/sliver/*`).
 
 ### 4. Adaptix C2 — Multiplayer Operations
 - Go/C++ post-exploitation framework with a Qt GUI client (`:4321`), **or** headlessly via the REST API (`/agent/...`) that the portal's Operations Console speaks natively.

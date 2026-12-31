@@ -419,7 +419,7 @@ services:
       MYTHIC_ENDPOINT: http://mythic_server:17443
       MYTHIC_USERNAME: ${MYTHIC_ADMIN_USERNAME:-mythic_admin}
       MYTHIC_PASSWORD: ${MYTHIC_ADMIN_PASSWORD:?Run docker-bootstrap to generate MYTHIC_ADMIN_PASSWORD}
-      MYTHIC_DB_CONTAINER: c2stack-mythic_postgres-1
+      MYTHIC_DB_CONTAINER: "${COMPOSE_PROJECT_NAME:-c2stack}-mythic_postgres-1"
       VICTIM_SSH_TARGET: "${VICTIM_SSH_TARGET:-}"
       VICTIM_REDIRECTOR_IP: ${VICTIM_REDIRECTOR_IP:-192.168.100.1}
       VICTIM_SSH_KEY: /root/.ssh/victim-key

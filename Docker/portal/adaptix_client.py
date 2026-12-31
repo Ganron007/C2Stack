@@ -5,7 +5,7 @@ The teamserver exposes an official REST API mounted at the profile's
 (4321, HTTPS with a self-signed cert). No Qt client, no WebSocket and no OTP
 are required for listener/agent operations.
 
-Verified live 2026-10-03 against c2stack-adaptix-1.
+Verified live 2026-10-03 against the Adaptix container.
 
 Two things that are easy to get wrong and cost real debugging time:
   * Auth uses the TEAMserver password, not the per-operator one, whenever
@@ -44,7 +44,7 @@ _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 #: embedded in extenders/beacon_agent/ax_config.axs (the same strings the Qt
 #: client shows). The portal passes these verbatim to /agent/command/raw.
 #: Each entry: example invocation + what it does. Per-command live results
-#: are tracked in doc/internal/CAPABILITY-MATRIX.md.
+#: are tracked in Doc/internal/CAPABILITY-MATRIX.md.
 COMMANDS: dict[str, dict[str, str]] = {
     # --- execution ---
     "shell":      {"example": "shell whoami /all",

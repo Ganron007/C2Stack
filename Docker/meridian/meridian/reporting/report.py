@@ -51,7 +51,7 @@ def render_markdown(db, sessions: list, results: list) -> str:
 def write_report(db, sessions, results, path: Path, fmt: str = "markdown") -> Path:
     path = Path(path)
     if fmt == "markdown":
-        path.write_text(render_markdown(db, sessions, results))
+        path.write_text(render_markdown(db, sessions, results), encoding="utf-8")
     elif fmt == "json":
         payload = {
             "generated": datetime.now(timezone.utc).isoformat(),
@@ -68,7 +68,7 @@ def write_report(db, sessions, results, path: Path, fmt: str = "markdown") -> Pa
                 for r in results
             ],
         }
-        path.write_text(json.dumps(payload, indent=2))
+        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     else:
         raise ValueError(f"unknown format: {fmt}")
     return path

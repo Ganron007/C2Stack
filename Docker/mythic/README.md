@@ -13,6 +13,7 @@ other frameworks use), so the compose profile pins those images directly.
 | `mythic_rabbitmq`| pinned RabbitMQ image                      | Event/RPC broker + mgmt API, vhost `mythic_vhost`; deployment password is `MYTHIC_RABBITMQ_PASSWORD` in the ignored `.env` |
 | `mythic_apollo`  | `ghcr.io/mythicagents/apollo:v0.0.1.19`      | Apollo payload-type container: 81 commands, self-registers over RabbitMQ |
 | `mythic_http`    | `ghcr.io/mythicc2profiles/http:v0.0.3.2`     | HTTP C2 profile container: serves the :80 listener agents call back to, self-registers over RabbitMQ |
+| `mythic_httpx`   | `ghcr.io/mythicc2profiles/httpx:v0.0.0.20`   | Malleable HTTP C2 profile container: serves the :82 listener, routed via `/media/uploads`; seed config mounted from `Docker/mythic/httpx/agent_config.json` (see `Docker/mythic/httpx/README.md`) |
 
 Verified on Docker Desktop (compose v5.3.1, flag order matters):
 `docker compose --env-file .env --profile mythic up -d` (after running the
@@ -83,8 +84,11 @@ Key gotchas learned (all verified):
 - Operator file upload is multipart ONLY (`task_upload_file_webhook`,
   field `file`); JSON bodies get "Missing file in form". Portal mirror:
   `POST /api/ops/mythic/upload`.
-- Registry keying is broken upstream: any real path fails the build
-  (`Config.cs: CS1009`, build params are stamped unescaped).
+- Registry keying: upstream Apollo fails on real paths with `Config.cs: CS1009`
+  because build params are stamped unescaped. C2Stack ships a patched
+  `Docker/mythic/apollo/builder.py` bind-mounted in
+  `Docker/docker-compose.yml` (`mythic_apollo`), so Registry keying works here —
+  see `Docker/mythic/apollo/README.md` for the patch details.
 - Headless builds: `POST /api/ops/mythic/build` (returns uuid immediately;
   poll `/api/ops/mythic/build/<uuid>`; fetch
   `/api/ops/mythic/payload/<uuid>`). Include loader commands

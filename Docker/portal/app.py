@@ -15,6 +15,8 @@ import os
 import re
 import socket
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -149,7 +151,7 @@ def _ports() -> dict[str, dict[str, Any]]:
     return {
         "redirector": {"http": _cfg_int("redirector_http_port", 80),
                        "internal": 80, "type": "Edge Proxy / Decoy"},
-        "meridian": {"dns": MERIDIAN_DNS_PORT, "http": http,
+        "meridian": {"dns": _cfg_int("meridian_dns_port", 15353), "http": http,
                      "type": "HTTP / DNS TXT C2"},
         "sliver": {"control": _cfg_int("sliver_ctrl_port", 31337),
                    "http": http, "type": "Go C2 / In-Memory .NET"},
@@ -744,7 +746,7 @@ def ops_catalogues() -> dict[str, Any]:
     CommandSend.cc + teamserver demons.go; Adaptix: beacon_agent
     ax_config.axs; Meridian: implant mtasks; Sliver: implant CLI help).
     Entries carry per-command live-verification state in
-    doc/internal/CAPABILITY-MATRIX.md — the catalogue itself asserts shapes,
+    Doc/internal/CAPABILITY-MATRIX.md - the catalogue itself asserts shapes,
     not results.
     """
     import adaptix_client as ax
@@ -969,101 +971,8 @@ def container_logs(service_name: str, tail: int = 100) -> dict[str, Any]:
 
 @app.post("/api/redirector/test")
 def test_redirector_flow(req: RedirectorTestRequest) -> dict[str, Any]:
-    """Simulate an incoming packet at Apache port 80 and return the visual routing trace.
-
-    Demonstrates the OPSEC header check (X-Request-ID: cadre-c2) and prefix-based C2 routing.
-    """
-    has_valid_header = False
-    for k, v in req.headers.items():
-        if k.lower() == _cfg('c2_header_name').lower() and v.strip() == _cfg('c2_header_value'):
-            has_valid_header = True
-            break
-
-    trace = [
-        {
-            "step": 1,
-            "title": "Ingress Callback Arrives",
-            "node": "Apache Edge Gateway (:80)",
-            "detail": f"Incoming {req.method} request to path '{req.url_path}'",
-            "status": "received",
-        }
-    ]
-
-    matched_framework = None
-    clean_path = req.url_path.strip()
-    for fw, prefix in _prefixes().items():
-        if clean_path.startswith(prefix):
-            matched_framework = fw
-            break
-
-    if not has_valid_header:
-        # Diverted to CloudEdge CDN Decoy Page
-        trace.append({
-            "step": 2,
-            "title": f"Inspect Header: {_cfg('c2_header_name')}",
-            "node": "Apache RewriteEngine",
-            "detail": f"Header '{_cfg('c2_header_name')}: {_cfg('c2_header_value')}' MISSING or INVALID. Access Denied to C2 Core.",
-            "status": "shield_divert",
-        })
-        trace.append({
-            "step": 3,
-            "title": "Serve Decoy CDN Content",
-            "node": "CloudEdge CDN Engine",
-            "detail": "Serving the configured decoy page for this redirector request. Other paths and published control ports remain independently reachable according to the deployment network policy.",
-            "status": "decoy_served",
-        })
-        outcome = {
-            "routed_to": "CloudEdge CDN Decoy Page",
-            "http_status": 200,
-            "content_type": "text/html",
-            "preview": "<html><head><title>CloudEdge Global Edge Delivery</title></head><body><h1>Asset Cached</h1></body></html>",
-            "opsec_shielded": True,
-            "trace": trace,
-        }
-    else:
-        # Header valid -> Route to backend
-        trace.append({
-            "step": 2,
-            "title": f"Inspect Header: {_cfg('c2_header_name')}",
-            "node": "Apache RewriteEngine",
-            "detail": f"The request header matched the configured redirector rule ({_cfg('c2_header_name')}: {_cfg('c2_header_value')}).",
-            "status": "header_verified",
-        })
-
-        if matched_framework:
-            backend_port = _ports()[matched_framework].get("http", 80)
-            trace.append({
-                "step": 3,
-                "title": f"Reverse Proxy to {matched_framework.capitalize()}",
-                "node": f"C2Stack framework service (http://{matched_framework}:{backend_port})",
-            "detail": f"The redirector forwarded this request to the {matched_framework} framework service over Docker networking.",
-                "status": "c2_forwarded",
-            })
-            outcome = {
-                "routed_to": f"C2 Backend [{matched_framework.upper()}]",
-                "http_status": 200,
-                "framework": matched_framework,
-                "internal_endpoint": f"http://{matched_framework}:{backend_port}{clean_path}",
-                "opsec_shielded": False,
-                "trace": trace,
-            }
-        else:
-            trace.append({
-                "step": 3,
-                "title": "Prefix Mismatch",
-                "node": "Apache Proxy",
-                "detail": f"No C2 framework mapped to URI prefix '{clean_path}'. Returning HTTP 404.",
-                "status": "not_found",
-            })
-            outcome = {
-                "routed_to": "HTTP 404 (Prefix Mismatch)",
-                "http_status": 404,
-                "framework": None,
-                "opsec_shielded": True,
-                "trace": trace,
-            }
-
-    return outcome
+    """Delegate the legacy simulator route to the real redirector probe."""
+    return cb.probe_redirector(req.url_path, req.headers, req.method)
 
 
 @app.post("/api/dns/dissect")
@@ -1466,12 +1375,12 @@ def _observe_live_stack() -> dict[str, str]:
     live: dict[str, str] = {}
     try:
         live.update(_havoc_fields(
-            _cat("c2stack-havoc-1",
+            _cat(cb.resolve_container("havoc"),
                  "/opt/havoc/teamserver/data/havoc.yaotl") or ""))
     except Exception:  # noqa: BLE001 - discovery is best-effort by design
         pass
     try:
-        raw = _cat("c2stack-meridian-1", "/root/.meridian/config.json")
+        raw = _cat(cb.resolve_container("meridian"), "/root/.meridian/config.json")
         data = json.loads(raw or "{}")
         domains = {li.get("domain") for li in data.get("listeners", [])
                    if li.get("domain")}
@@ -1481,7 +1390,7 @@ def _observe_live_stack() -> dict[str, str]:
         pass
     try:
         live.update(_vhost_fields(
-            _cat("c2stack-redirector-1",
+            _cat(cb.resolve_container("redirector"),
                  "/etc/apache2/sites-available/c2stack.conf") or ""))
     except Exception:  # noqa: BLE001
         pass
@@ -1615,6 +1524,21 @@ def download_lab_env() -> Response:
     )
 
 
+def _dispatch_adaptix_task(agent_id: str, cmdline: str) -> dict[str, Any]:
+    """Submit one Adaptix AxScript command and require a correlated task ID."""
+    import adaptix_client as ax
+    ac = ax.AdaptixClient()
+    ac.login()
+    result = ac.agent_command_raw(agent_id, cmdline)
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        message = result.get("message") if isinstance(result, dict) else None
+        raise cb.BackendError(str(message or "adaptix task was not accepted"))
+    task_id = str(result.get("task_id") or "")
+    if not task_id:
+        raise cb.BackendError("adaptix accepted no correlated task ID")
+    return {"task_id": task_id, "result": result}
+
+
 @app.post("/api/ops/task", dependencies=[Depends(verify_operator_auth)])
 def ops_task(req: TaskRequest) -> dict[str, Any]:
     """Queue a real command against a live session, on any backend.
@@ -1660,18 +1584,8 @@ def ops_task(req: TaskRequest) -> dict[str, Any]:
             return {"ok": True, "backend": "mythic",
                     "task_id": task_id, "result": out}
         if req.backend == "adaptix":
-            import adaptix_client as ax
-            ac = ax.AdaptixClient()
-            ac.login()
-            result = ac.agent_command_raw(req.session_id, req.command)
-            if not isinstance(result, dict) or result.get("ok") is not True:
-                message = result.get("message") if isinstance(result, dict) else None
-                raise cb.BackendError(str(message or "adaptix task was not accepted"))
-            task_id = str(result.get("task_id") or "")
-            if not task_id:
-                raise cb.BackendError("adaptix accepted no correlated task ID")
             return {"ok": True, "backend": "adaptix",
-                    "task_id": task_id, "result": result}
+                    **_dispatch_adaptix_task(req.session_id, req.command)}
         if req.backend == "havoc":
             import havoc_client as hv
             return {"ok": True, "backend": "havoc",
@@ -1719,101 +1633,135 @@ def _adaptix_alive(agent: dict) -> bool:
     return (_time.time() - float(tick)) < grace
 
 
+SESSION_BACKEND_TIMEOUT = float(
+    os.environ.get("OPS_SESSION_BACKEND_TIMEOUT", "12"))
+_SESSION_BACKEND_ORDER = ("mythic", "meridian", "havoc", "adaptix", "sliver")
+
+
+def _probe_mythic_sessions() -> list[dict[str, Any]]:
+    rows = cb.mythic_psql(
+        "SELECT id, host, user, pid, os, architecture, active, dead, "
+        "process_name, description, last_checkin FROM callback ORDER BY id DESC LIMIT 50;",
+        ["id", "host", "user", "pid", "os", "architecture", "active", "dead",
+         "process_name", "description", "last_checkin"])
+    sessions = []
+    for r in rows:
+        sessions.append({
+            "id": str(r.get("id")),
+            "backend": "mythic",
+            "hostname": r.get("host") or "?",
+            "username": r.get("user") or "?",
+            "os": f"{r.get('os','?')} {r.get('architecture','')}".strip(),
+            "pid": r.get("pid"),
+            "process": r.get("process_name") or "?",
+            "description": r.get("description") or "",
+            "is_alive": r.get("active") == "t" and r.get("dead") == "f",
+            # Mythic only marks callbacks dead when a new one with the
+            # same fingerprint arrives; expose the stamp so the UI can
+            # show freshness instead of implying every row is live.
+            "last_checkin": str(r.get("last_checkin") or ""),
+        })
+    return sessions
+
+
+def _probe_meridian_sessions() -> list[dict[str, Any]]:
+    return cb.meridian_sessions()
+
+
+def _probe_havoc_sessions() -> list[dict[str, Any]]:
+    import havoc_client as hv
+    h = hv._run(hv.HavocClient().list_sessions())
+    sessions = []
+    for s in h:
+        sessions.append({
+            "id": s["id"], "backend": "havoc",
+            "hostname": s.get("computer") or "?",
+            "username": s.get("username") or "?",
+            "os": " ".join(x for x in (s.get("os"), s.get("os_build")) if x),
+            "pid": s.get("pid"), "is_alive": _havoc_alive(s),
+            "elevated": s.get("elevated"),
+            "process": s.get("process"),
+            "listener": s.get("listener"),
+            "sleep": s.get("sleep"),
+        })
+    return sessions
+
+
+def _probe_adaptix_sessions() -> list[dict[str, Any]]:
+    import adaptix_client as ax
+    ac = ax.AdaptixClient()
+    ac.login()
+    agents = ac.list_agents() or []
+    if isinstance(agents, dict):
+        agents = agents.get("agents") or agents.get("data") or []
+    sessions = []
+    for a in agents:
+        sessions.append({
+            "id": str(a.get("a_id")), "backend": "adaptix",
+            "hostname": a.get("a_computer") or "?",
+            "username": a.get("a_username") or "?",
+            "os": a.get("a_os_desc") or "?",
+            "pid": a.get("a_pid"), "is_alive": _adaptix_alive(a),
+            "elevated": a.get("a_elevated"),
+            "process": a.get("a_process"),
+            "listener": a.get("a_listener"),
+            "domain": a.get("a_domain"),
+            "internal_ip": a.get("a_internal_ip"),
+        })
+    return sessions
+
+
+def _probe_sliver_sessions() -> list[dict[str, Any]]:
+    import sliver_client as sc
+    rows = sc.sessions()
+    sessions = []
+    for s in rows:
+        s["backend"] = "sliver"
+        sessions.append(s)
+    return sessions
+
+
 @app.get("/api/ops/sessions")
 def ops_sessions() -> dict[str, Any]:
-    """Live sessions across every framework that can be queried headlessly.
+    """Live sessions across every framework, queried concurrently.
 
-    Backends are independent: each reports its own error rather than being
-    silently dropped, and nothing is invented when a backend is unreachable.
+    Backends are independent: each future has a bounded wait and every failure
+    becomes its own ``backends[name]`` error entry rather than dropping or
+    stalling the other frameworks.
     """
     sessions: list[dict[str, Any]] = []
     backends: dict[str, Any] = {}
-
+    probes = {
+        "mythic": _probe_mythic_sessions,
+        "meridian": _probe_meridian_sessions,
+        "havoc": _probe_havoc_sessions,
+        "adaptix": _probe_adaptix_sessions,
+        "sliver": _probe_sliver_sessions,
+    }
+    executor = ThreadPoolExecutor(max_workers=5, thread_name_prefix="ops-sessions")
     try:
-        rows = cb.mythic_psql(
-            "SELECT id, host, user, pid, os, architecture, active, dead, "
-            "process_name, description, last_checkin FROM callback ORDER BY id DESC LIMIT 50;",
-            ["id", "host", "user", "pid", "os", "architecture", "active", "dead",
-             "process_name", "description", "last_checkin"])
-        for r in rows:
-            sessions.append({
-                "id": str(r.get("id")),
-                "backend": "mythic",
-                "hostname": r.get("host") or "?",
-                "username": r.get("user") or "?",
-                "os": f"{r.get('os','?')} {r.get('architecture','')}".strip(),
-                "pid": r.get("pid"),
-                "process": r.get("process_name") or "?",
-                "description": r.get("description") or "",
-                "is_alive": r.get("active") == "t" and r.get("dead") == "f",
-                # Mythic only marks callbacks dead when a new one with the
-                # same fingerprint arrives; expose the stamp so the UI can
-                # show freshness instead of implying every row is live.
-                "last_checkin": str(r.get("last_checkin") or ""),
-            })
-        backends["mythic"] = {"ok": True, "count": len(rows)}
-    except Exception as exc:  # noqa: BLE001
-        backends["mythic"] = {"ok": False, "error": str(exc)[:200]}
-
-    try:
-        m = cb.meridian_sessions()
-        sessions.extend(m)
-        backends["meridian"] = {"ok": True, "count": len(m)}
-    except Exception as exc:  # noqa: BLE001
-        backends["meridian"] = {"ok": False, "error": str(exc)[:200]}
-
-    try:
-        import havoc_client as hv
-        h = hv._run(hv.HavocClient().list_sessions())
-        for s in h:
-            sessions.append({
-                "id": s["id"], "backend": "havoc",
-                "hostname": s.get("computer") or "?",
-                "username": s.get("username") or "?",
-                "os": " ".join(x for x in (s.get("os"), s.get("os_build")) if x),
-                "pid": s.get("pid"), "is_alive": _havoc_alive(s),
-                "elevated": s.get("elevated"),
-                "process": s.get("process"),
-                "listener": s.get("listener"),
-                "sleep": s.get("sleep"),
-            })
-        backends["havoc"] = {"ok": True, "count": len(h)}
-    except Exception as exc:  # noqa: BLE001
-        backends["havoc"] = {"ok": False, "error": str(exc)[:200]}
-
-    try:
-        import adaptix_client as ax
-        ac = ax.AdaptixClient()
-        ac.login()
-        agents = ac.list_agents() or []
-        if isinstance(agents, dict):
-            agents = agents.get("agents") or agents.get("data") or []
-        for a in agents:
-            sessions.append({
-                "id": str(a.get("a_id")), "backend": "adaptix",
-                "hostname": a.get("a_computer") or "?",
-                "username": a.get("a_username") or "?",
-                "os": a.get("a_os_desc") or "?",
-                "pid": a.get("a_pid"), "is_alive": _adaptix_alive(a),
-                "elevated": a.get("a_elevated"),
-                "process": a.get("a_process"),
-                "listener": a.get("a_listener"),
-                "domain": a.get("a_domain"),
-                "internal_ip": a.get("a_internal_ip"),
-            })
-        backends["adaptix"] = {"ok": True, "count": len(agents)}
-    except Exception as exc:  # noqa: BLE001
-        backends["adaptix"] = {"ok": False, "error": str(exc)[:200]}
-
-    try:
-        import sliver_client as sc
-        sl = sc.sessions()
-        for s in sl:
-            s["backend"] = "sliver"
-            sessions.append(s)
-        backends["sliver"] = {"ok": True, "count": len(sl)}
-    except Exception as exc:  # noqa: BLE001
-        backends["sliver"] = {"ok": False, "error": str(exc)[:200]}
+        futures = {
+            name: executor.submit(probes[name])
+            for name in _SESSION_BACKEND_ORDER
+        }
+        for name in _SESSION_BACKEND_ORDER:
+            try:
+                rows = futures[name].result(timeout=SESSION_BACKEND_TIMEOUT)
+            except FuturesTimeoutError:
+                backends[name] = {
+                    "ok": False,
+                    "error": f"query timed out after {SESSION_BACKEND_TIMEOUT:g}s",
+                }
+                continue
+            except Exception as exc:  # noqa: BLE001
+                backends[name] = {"ok": False, "error": str(exc)[:200]}
+                continue
+            if not isinstance(rows, list):
+                rows = []
+            sessions.extend(rows)
+            backends[name] = {"ok": True, "count": len(rows)}
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
     return {"count": len(sessions), "sessions": sessions, "backends": backends}
 
@@ -1920,18 +1868,8 @@ def ops_adaptix_agents() -> dict[str, Any]:
 @app.post("/api/ops/adaptix/task", dependencies=[Depends(verify_operator_auth)])
 def ops_adaptix_task(req: AdaptixTaskRequest) -> dict[str, Any]:
     """Task an Adaptix agent. Runs server-side via the AxScript engine."""
-    import adaptix_client as ax
     try:
-        ac = ax.AdaptixClient()
-        ac.login()
-        result = ac.agent_command_raw(req.agent_id, req.cmdline)
-        if not isinstance(result, dict) or result.get("ok") is not True:
-            message = result.get("message") if isinstance(result, dict) else None
-            raise cb.BackendError(str(message or "adaptix task was not accepted"))
-        task_id = str(result.get("task_id") or "")
-        if not task_id:
-            raise cb.BackendError("adaptix accepted no correlated task ID")
-        return {"ok": True, "task_id": task_id, "result": result}
+        return {"ok": True, **_dispatch_adaptix_task(req.agent_id, req.cmdline)}
     except cb.BackendError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -1950,52 +1888,10 @@ def ops_adaptix_results(agent_id: str, limit: int = 50) -> dict[str, Any]:
 
 @app.get("/api/sessions")
 def get_fleet_sessions() -> dict[str, Any]:
-    """REAL C2 sessions across the frameworks we can query headlessly.
-
-    Backends are queried independently and each reports its own error. A backend
-    that is down produces an `error` entry - never invented sessions. (The
-    previous version returned fabricated hosts whenever the backend was
-    unreachable, which made the dashboard lie about the lab's state.)
-    """
-    import c2backends as cb
-
-    sessions: list[dict[str, Any]] = []
-    backends: dict[str, Any] = {}
-
-    # --- Mythic (real DB) ---
-    try:
-        rows = cb.mythic_psql(
-            "SELECT id, host, user, pid, os, architecture, active, dead "
-            "FROM callback ORDER BY id DESC LIMIT 50;"
-        )
-        for r in rows:
-            sessions.append({
-                "id": str(r.get("id")),
-                "backend": "mythic",
-                "hostname": r.get("host") or "?",
-                "username": r.get("user") or "?",
-                "os": f"{r.get('os','?')} {r.get('architecture','')}".strip(),
-                "transport": "http profile",
-                "pid": r.get("pid"),
-                "is_alive": (r.get("active") == "t" and r.get("dead") == "f"),
-            })
-        backends["mythic"] = {"ok": True, "count": len(rows)}
-    except Exception as exc:  # noqa: BLE001
-        backends["mythic"] = {"ok": False, "error": str(exc)[:200]}
-
-    # --- Meridian (real CLI) ---
-    try:
-        m = cb.meridian_sessions()
-        sessions.extend(m)
-        backends["meridian"] = {"ok": True, "count": len(m)}
-    except Exception as exc:  # noqa: BLE001
-        backends["meridian"] = {"ok": False, "error": str(exc)[:200]}
-
-    return {
-        "count": len(sessions),
-        "sessions": sessions,
-        "backends": backends,
-        "note": "Live data from Mythic postgres and the Meridian CLI. "
-                "Sliver/Havoc/Adaptix sessions are not listed because those "
-                "frameworks expose no headless session query.",
-    }
+    """Backward-compatible alias of /api/ops/sessions across all 5 backends."""
+    data = dict(ops_sessions())
+    data["note"] = (
+        "Alias of /api/ops/sessions: live sessions across all five frameworks "
+        "(Mythic, Meridian, Havoc, Adaptix, Sliver)."
+    )
+    return data

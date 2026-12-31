@@ -96,7 +96,7 @@ PROC_SUBCOMMAND_SHELL = 4
 #: its CommandSend.cc frame and the daemon-side switch in
 #: teamserver/pkg/agent/demons.go, so the portal can offer the whole Demon
 #: vocabulary instead of just `shell`. Entries flagged "verified" ran live
-#: against a real Demon on the lab target (see matrix §4.3); the rest have correct
+#: against a real Demon on the lab target (see Doc/internal/CAPABILITY-MATRIX.md §4.3); the rest have correct
 #: source-derived shapes but no live run yet.
 #: NOTE: the daemon's FS switch has NO "ls" case — console `ls` sends
 #: SubCommand "dir". An earlier portal build sent "ls" and only appeared to
