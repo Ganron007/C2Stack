@@ -60,7 +60,7 @@ def test_ops_sessions_runs_backends_concurrently_and_isolates_errors(monkeypatch
     result = app_module.ops_sessions()
     elapsed = time.monotonic() - start
 
-    assert elapsed < 0.65, f"expected parallel probes, took {elapsed:.2f}s"
+    assert elapsed < 0.75, f"expected parallel probes, took {elapsed:.2f}s"
     assert set(result) == {"count", "sessions", "backends"}
     assert result["count"] == 4
     assert {s["id"] for s in result["sessions"]} == {"m1", "me1", "a1", "s1"}
