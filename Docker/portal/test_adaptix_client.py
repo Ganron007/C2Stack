@@ -2,9 +2,8 @@
 
 import ssl
 
-import pytest
-
 import adaptix_client as ax
+import pytest
 
 
 def test_adaptix_requires_deployment_password(monkeypatch):

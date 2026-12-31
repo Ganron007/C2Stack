@@ -5,12 +5,12 @@ from __future__ import annotations
 import base64
 import json
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 
 def _ts(epoch: float) -> str:
-    return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    return datetime.fromtimestamp(epoch, tz=UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
 def render_markdown(db, sessions: list, results: list) -> str:
@@ -54,7 +54,7 @@ def write_report(db, sessions, results, path: Path, fmt: str = "markdown") -> Pa
         path.write_text(render_markdown(db, sessions, results), encoding="utf-8")
     elif fmt == "json":
         payload = {
-            "generated": datetime.now(timezone.utc).isoformat(),
+            "generated": datetime.now(UTC).isoformat(),
             "sessions": [s.to_dict(full=True) for s in sessions],
             "results": [
                 {

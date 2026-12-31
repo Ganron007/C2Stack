@@ -1,0 +1,20 @@
+target-version = "py312"
+line-length = 100
+
+# Scope linting to first-party C2Stack Python (portal + Meridian server/tests).
+include = [
+    "Docker/portal/**/*.py",
+    "Docker/meridian/meridian/**/*.py",
+    "Docker/meridian/tests/**/*.py",
+]
+
+# Explicitly keep vendored frameworks and Go/build trees out of Python linting.
+extend-exclude = [
+    "Docker/havoc/src",
+    "Docker/adaptix/src",
+    "Docker/mythic",
+    "Docker/meridian/implant",
+]
+
+[lint]
+select = ["E", "F", "I", "W", "UP", "B"]

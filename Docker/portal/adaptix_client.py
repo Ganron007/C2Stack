@@ -150,7 +150,8 @@ class AdaptixClient:
         password = os.environ.get(ADAPTIX_PASSWORD_ENV, "")
         if not password:
             raise BackendError(
-                f"{ADAPTIX_PASSWORD_ENV} is unset; run docker-bootstrap.sh or configure it in Docker/.env"
+                f"{ADAPTIX_PASSWORD_ENV} is unset; run docker-bootstrap.sh or "
+                "configure it in Docker/.env"
             )
         out = self._request("POST", "/login", {
             "username": ADAPTIX_OPERATOR,
@@ -211,7 +212,7 @@ class AdaptixClient:
             payload = base64.b64decode(content_b64)
         except Exception as exc:
             raise BackendError(f"adaptix agent/generate base64: {exc}") from exc
-        setattr(self, "last_filename", filename)
+        self.last_filename = filename
         return payload
 
     def agent_command_raw(self, agent_id: str, cmdline: str) -> Any:

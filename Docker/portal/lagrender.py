@@ -243,7 +243,7 @@ def _write(path: str, content: str) -> int:
 
 def _read(path: str) -> str | None:
     try:
-        with open(path, "r", encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as fh:
             return fh.read()
     except OSError:
         return None

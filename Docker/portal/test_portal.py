@@ -1,11 +1,12 @@
 """Test suite for C2Stack Flight Control Portal API and UI."""
 
-import pytest
-from fastapi.testclient import TestClient
+from pathlib import Path
 
-import labconfig
 import c2backends as cb
-from app import _havoc_fields, _vhost_fields, app
+import labconfig
+import pytest
+from app import APP_VERSION, _havoc_fields, _vhost_fields, app
+from fastapi.testclient import TestClient
 
 client = TestClient(app, client=("127.0.0.1", 50000))
 
@@ -38,6 +39,27 @@ def test_static_assets():
     js_resp = client.get("/static/portal.js")
     assert js_resp.status_code == 200
     assert "initRedirectorVisualizer" in js_resp.text
+
+
+def test_single_source_version_sync():
+    """APP_VERSION must agree with README, app.py, index.html and /api/status."""
+    repo_root = Path(__file__).resolve().parents[2]
+    readme = (repo_root / "README.md").read_text(encoding="utf-8")
+    assert f"Status-v{APP_VERSION}" in readme
+
+    app_src = (repo_root / "Docker" / "portal" / "app.py").read_text(encoding="utf-8")
+    assert f'APP_VERSION = "{APP_VERSION}"' in app_src
+    assert "version=APP_VERSION" in app_src
+
+    index_html = (repo_root / "Docker" / "portal" / "static" / "index.html").read_text(
+        encoding="utf-8")
+    assert f"<span>v{APP_VERSION}</span>" in index_html
+    assert f"C2Stack v{APP_VERSION}" in index_html
+
+    assert app.version == APP_VERSION
+    response = client.get("/api/status")
+    assert response.status_code == 200
+    assert response.json()["version"] == APP_VERSION
 
 
 def test_api_status():
@@ -364,7 +386,10 @@ def test_deprecated_havoc_get_never_dispatches(monkeypatch):
 
 def test_havoc_task_post_route():
     # POST /api/ops/havoc/task requires demon_id and command
-    r = client.post("/api/ops/havoc/task", json={"demon_id": "demo1", "command": "whoami", "wait": 1})
+    r = client.post(
+        "/api/ops/havoc/task",
+        json={"demon_id": "demo1", "command": "whoami", "wait": 1},
+    )
     # Since teamserver is not running live, expect 502, not a missing POST route.
     assert r.status_code == 502
 

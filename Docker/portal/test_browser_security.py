@@ -7,13 +7,12 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Iterator
 
 import uvicorn
-from playwright.sync_api import Browser, Page, sync_playwright
-
 from app import app
+from playwright.sync_api import Browser, Page, sync_playwright
 
 
 @contextmanager
@@ -127,7 +126,10 @@ def test_portal_csp_allows_app_and_blocks_inline_scripts_and_handlers(monkeypatc
         assert response is not None and response.status == 200
         csp = response.headers.get("content-security-policy", "")
         script_policy = next(
-            (directive for directive in csp.split(";") if directive.strip().startswith("script-src ")),
+            (
+                directive for directive in csp.split(";")
+                if directive.strip().startswith("script-src ")
+            ),
             "",
         )
         assert script_policy.strip() == "script-src 'self'"

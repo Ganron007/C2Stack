@@ -205,6 +205,10 @@ implants.
   Services that also join `c2_edge` retain that network's access; this network
   does not isolate their published ports. Apply host/network ACLs to control access.
 
+### Portal Docker Socket Trust Boundary
+
+The `portal` service mounts `/var/run/docker.sock:ro` and invokes `docker exec` for headless C2 management (Mythic `psql`, Meridian/Sliver CLIs, and container lifecycle/logs). Docker socket access is host-equivalent: even with the read-only bind mount, a compromised portal process can reach Docker control-plane operations on the host, so this is a deliberate local-lab trade-off. `PORTAL_BIND` defaults to `127.0.0.1` and `docker-bootstrap` generates a mandatory `C2STACK_API_KEY`; keeping the portal on loopback is the primary control. Exposing `:8000` beyond loopback requires host firewalling or VPN isolation — never publish the portal directly to an untrusted network.
+
 ### Run it
 
 ```powershell

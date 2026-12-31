@@ -5,15 +5,13 @@ because a variable was left unsubstituted (every request falls through to the
 decoy with no error), and a stale value in a render that silently disagrees
 with the settings the operator just saved.
 """
-import io
 import json
 import os
 import tempfile
 
-import pytest
-
-import lagrender
 import labconfig
+import lagrender
+import pytest
 
 
 @pytest.fixture(autouse=True)
@@ -267,7 +265,7 @@ def test_render_all_reads_templates_outside_persistent_render_volume():
     result = lagrender.render_all()
 
     assert result["ok"], result["errors"]
-    rendered = io.open(lagrender.HAVOC_PROFILE, encoding="utf-8").read()
+    rendered = open(lagrender.HAVOC_PROFILE, encoding="utf-8").read()
     assert "stale profile" not in rendered
     assert "test-service-password" not in rendered
     assert "__HAVOC_SERVICE_PASSWORD__" not in rendered
@@ -276,16 +274,16 @@ def test_render_all_reads_templates_outside_persistent_render_volume():
 def test_render_all_is_idempotent():
     templates = {"c2stack.conf.template": VHOST, "havoc.yaotl": HAVOC}
     first = lagrender.render_all(templates)
-    a = io.open(lagrender.REDIRECTOR_CONF, encoding="utf-8").read()
+    a = open(lagrender.REDIRECTOR_CONF, encoding="utf-8").read()
     second = lagrender.render_all(templates)
-    b = io.open(lagrender.REDIRECTOR_CONF, encoding="utf-8").read()
+    b = open(lagrender.REDIRECTOR_CONF, encoding="utf-8").read()
     assert first["written"] == second["written"]
     assert a == b
 
 
 def test_rendered_meridian_file_is_valid_json():
     lagrender.render_all({"havoc.yaotl": HAVOC})
-    with io.open(lagrender.MERIDIAN_CONFIG, encoding="utf-8") as fh:
+    with open(lagrender.MERIDIAN_CONFIG, encoding="utf-8") as fh:
         cfg = json.load(fh)
     assert len(cfg["listeners"]) == 2
 

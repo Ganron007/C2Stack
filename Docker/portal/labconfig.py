@@ -213,7 +213,7 @@ def _load() -> dict[str, str]:
     """Read persisted overrides. A corrupt file must not take the lab down -
     it is reported so the UI can say so instead of silently resetting."""
     try:
-        with open(CONFIG_PATH, "r", encoding="utf-8") as fh:
+        with open(CONFIG_PATH, encoding="utf-8") as fh:
             data = json.load(fh)
         if isinstance(data, dict):
             return {str(k): str(v) for k, v in data.items()

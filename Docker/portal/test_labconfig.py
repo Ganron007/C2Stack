@@ -4,14 +4,12 @@ These are the rules that stop a silently-wrong lab: unknown keys rejected,
 ports validated, overrides surviving a reload, and env still working as the
 fallback for anyone who never opens the UI.
 """
-import io
 import json
 import os
 import tempfile
 
-import pytest
-
 import labconfig
+import pytest
 
 
 @pytest.fixture(autouse=True)
@@ -210,7 +208,7 @@ def test_atomic_write_leaves_no_temp_file():
     labconfig.set_overrides({"c2_header_name": "X-Lab"})
     assert os.path.exists(path)
     assert not os.path.exists(path + ".tmp")
-    with io.open(path, encoding="utf-8") as fh:
+    with open(path, encoding="utf-8") as fh:
         assert json.load(fh)["c2_header_name"] == "X-Lab"
 
 

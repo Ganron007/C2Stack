@@ -75,7 +75,7 @@ def run_rc(commands: list[str], timeout: int = 90) -> str:
     with tempfile.NamedTemporaryFile("w", suffix=".rc", delete=False) as f:
         f.write(body)
         local = f.name
-    remote = "/tmp/portal-%d.rc" % os.getpid()
+    remote = f"/tmp/portal-{os.getpid()}.rc"
     try:
         subprocess.run([_docker(), "cp", local, f"{container}:{remote}"],
                        capture_output=True, timeout=30, check=True)
@@ -146,7 +146,7 @@ def _parse_table(out: str, id_keys=("ID",),
             fields = (fields[:lm]
                       + [" ".join(fields[lm:len(fields) - tail if tail else None])]
                       + (fields[len(fields) - tail:] if tail else []))
-        row = dict(zip(labels, fields))
+        row = dict(zip(labels, fields, strict=False))
         sid = row.get("ID", "")
         if not sid or not re.match(r"^[0-9a-f]{6,}$", sid):
             continue

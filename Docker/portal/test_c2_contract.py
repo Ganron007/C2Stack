@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import json
 
-from fastapi.testclient import TestClient
-
 import c2backends as cb
 import sliver_client as sc
 from app import app
+from fastapi.testclient import TestClient
 
 
 def _client(monkeypatch):

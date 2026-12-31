@@ -7,16 +7,15 @@ import base64
 import json
 import ssl
 
-import pytest
-import websockets
-from fastapi.testclient import TestClient
-
 import c2backends as cb
 import havoc_client as hv
 import labconfig
 import lagrender
+import pytest
 import sliver_client as sc
+import websockets
 from app import _havoc_fields, _vhost_fields, app
+from fastapi.testclient import TestClient
 
 
 @pytest.fixture(autouse=True)
@@ -136,7 +135,7 @@ def test_sliver_gate_defaults_off(monkeypatch):
     OSError("connection refused"),
     ssl.SSLError("bad certificate"),
     websockets.WebSocketException("websocket failure"),
-    asyncio.TimeoutError(),
+    TimeoutError(),
 ])
 def test_havoc_session_wraps_connection_errors(monkeypatch, error):
     def fail_connect(*args, **kwargs):

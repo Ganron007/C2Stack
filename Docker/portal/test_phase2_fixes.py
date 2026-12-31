@@ -6,15 +6,14 @@ import sys
 import time
 from pathlib import Path
 
-import pytest
-from fastapi.testclient import TestClient
-
 import app as app_module
 import c2backends as cb
 import labconfig
 import lagrender
+import pytest
 import sliver_client as sc
 from app import app
+from fastapi.testclient import TestClient
 
 
 @pytest.fixture(autouse=True)

@@ -29,7 +29,6 @@ def _session(sid="testsession01"):
         X25519PrivateKey,
         X25519PublicKey,
     )
-
     from meridian.crypto import b64d, b64e, new_salt
 
     client_priv = X25519PrivateKey.generate()
@@ -101,7 +100,6 @@ def _manager(tmp_path, **kw):
 
 def _kex_payload():
     from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-
     from meridian.crypto import b64e, new_salt
 
     priv = X25519PrivateKey.generate()
@@ -321,7 +319,6 @@ def test_inflight_cap_sheds_load():
     from types import SimpleNamespace
 
     from aiohttp import web
-
     from meridian.listeners.http_listener import InflightCap
 
     cap = InflightCap(limit=1)
@@ -551,7 +548,6 @@ def _dns_kex(ask, app):
         X25519PublicKey,
     )
     from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-
     from meridian import AAD_INFO
     from meridian.crypto import SessionCrypto, new_salt
 

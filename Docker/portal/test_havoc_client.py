@@ -12,9 +12,8 @@ import json
 import re
 from datetime import datetime
 
-import pytest
-
 import havoc_client as hv
+import pytest
 
 
 def frame_for(line, **kw):

@@ -130,6 +130,11 @@ C2Stack ships with an integrated web management and educational portal:
 - **Cross-Framework Payload Studio**: One-click copy for PowerShell stagers, bash commands, and binary compilations across all 5 frameworks with detection metadata (Sysmon Event IDs, Sigma signatures).
 - **Active Fleet Radar**: Unified live session table aggregating active beacons across Meridian, Sliver, Havoc, Adaptix, and Mythic.
 
+### Portal Docker Socket Trust Boundary
+
+> [!WARNING]
+> The `portal` container mounts `/var/run/docker.sock:ro` and invokes `docker exec` for headless C2 management (Mythic `psql`, Meridian/Sliver CLIs, and container lifecycle/logs). Docker socket access is host-equivalent: a compromised portal process can reach Docker control-plane operations on the host, so this is a deliberate local-lab trade-off. `PORTAL_BIND` defaults to `127.0.0.1` and `docker-bootstrap` generates a mandatory `C2STACK_API_KEY` for API access. Exposing `:8000` beyond loopback requires host firewalling or VPN isolation; never publish the portal directly to an untrusted network.
+
 ---
 
 ## Framework Highlights

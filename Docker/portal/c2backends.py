@@ -218,7 +218,9 @@ class MythicClient:
         if self._token:
             return self._token
         if not MYTHIC_PASS:
-            raise BackendError("MYTHIC_PASSWORD is required; configure the generated Mythic admin password")
+            raise BackendError(
+            "MYTHIC_PASSWORD is required; configure the generated Mythic admin password"
+        )
         body = json.dumps({"username": MYTHIC_USER, "password": MYTHIC_PASS}).encode()
         req = urllib.request.Request(
             f"{self.endpoint}/auth", data=body,
@@ -313,7 +315,7 @@ def mythic_psql(sql: str, columns: list[str] | None = None) -> list[dict[str, st
             rows.append({c: (vals[i] if i < len(vals) else "") for i, c in enumerate(columns)})
         else:
             rows.append({"value": vals[0]} if len(vals) == 1
-                        else dict(zip(vals[0::2], vals[1::2])))
+                        else dict(zip(vals[0::2], vals[1::2], strict=False)))
     return rows
 
 
